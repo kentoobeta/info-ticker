@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+/* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
+(function(){
+var APP_VERSION = "v1";
+try{
+fetch("version.json?t=" + Date.now(), {cache:"no-store"})
+.then(function(r){ return r.ok? r.json(): null;})
+.then(function(j){
+if(!j ||!j.version || j.version === APP_VERSION) return;
+var key = "autoupdate-tried-" + j.version;
+if(sessionStorage.getItem(key)) return;
+sessionStorage.setItem(key, "1");
+var u = new URL(location.href);
+if(u.searchParams.get("v") === j.version) return;
+u.searchParams.set("v", j.version);
+location.replace(u.toString());
+}).catch(function(){});
+}catch(e){}
+})();
+</script>
+<title>情報テロップ v1</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
+/* ---- display mode ---- */
+body.display{background:transparent;overflow:hidden}
+#tickerWrap{position:fixed;left:0;right:0;display:none;align-items:stretch;
+box-shadow:0 2px 14px rgba(0,0,0,.45);pointer-events:none}
+#tickerWrap.bottom{bottom:36px}
+#tickerWrap.top{top:36px}
+#tickerLabel{flex:0 0 auto;display:flex;align-items:center;padding:0 22px;
+background:#b91c1c;color:#fff;font-weight:900;letter-spacing:.08em;white-space:nowrap;
+clip-path:polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%)}
+#tickerView{flex:1 1 auto;overflow:hidden;display:flex;align-items:center;background:rgba(10,10,18,.88)}
+#tickerText{white-space:nowrap;color:#fff;font-weight:800;padding-left:100%;will-change:transform}
+#tickerText.sep{color:#fbbf24;margin:0.9em}
+/* ---- listen mode ---- */
+body.listen{background:#16121f;color:#eee;padding:20px;max-width:760px;margin:0 auto}
+h1{font-size:22px}
+button{background:#7c3aed;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:16px;font-weight:700;cursor:pointer}
+button.stop{background:#b91c1c}
+button.sub{background:#374151}
+.card{background:#221a33;border-radius:14px;padding:16px;margin:14px 0}
+label{display:block;margin:10px 0 4px;font-size:14px;color:#cbb}
+select{width:100%;padding:9px;border-radius:8px;border:1px solid #443;background:#100c18;color:#eee}
+input[type=range]{width:100%}
+input[type=color]{width:64px;height:36px;border:0;background:none;cursor:pointer}
+#now{font-size:20px;font-weight:800;min-height:32px;background:#000;border-radius:10px;padding:12px;text-align:center}
+.url{word-break:break-all;background:#100c18;padding:10px;border-radius:8px;font-size:13px}
+.hint{color:#aa9;font-size:13px;line-height:1.6}
+#status{margin-left:12px;color:#9f9}
+.btnRow{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.btnRow button{flex:1;min-width:140px}
+#log{font-size:13px;color:#cbb;line-height:1.7;max-height:180px;overflow:auto}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+"use strict";
+const DATABASE_URL = "https://favorite-live-38408-default-rtdb.asia-southeast1.firebasedatabase.app";
+
+const params = new URLSearchParams(location.search);
+const mode = params.get("mode") === "display"? "display": "listen";
+let room = params.get("room") || localStorage.getItem("it-room") || "";
+if (!room) { room = [...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,"0")).join("");}
+localStorage.setItem("it-room", room);
+
+const DEFAULTS = { bandColor:"#b91c1c", speed:260, pos:"bottom", size:34, quakeAuto:true, quakeMinScale:30};
+const stored = JSON.parse(localStorage.getItem("it-settings")||"{}");
+let settings = {...DEFAULTS};
+for (const k of Object.keys(DEFAULTS)) if (stored[k]!== undefined) settings[k] = stored[k];
+
+/* ---------- transport: RTDB REST/SSE or BroadcastChannel ---------- */
+const useRTDB =!!DATABASE_URL &&!DATABASE_URL.startsWith("__");
+const bc = useRTDB? null: new BroadcastChannel("info-ticker-" + room);
+function publish(path, data) {
+if (useRTDB) {
+fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`, { method:"PUT", body:JSON.stringify(data)}).catch(()=>{});
+} else bc.postMessage({ path, data});
+}
+function subscribe(path, cb) {
+if (useRTDB) {
+const es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
+es.addEventListener("put", e => { const d = JSON.parse(e.data); if (d.data!= null) cb(d.data);});
+es.addEventListener("patch", e => { const d = JSON.parse(e.data); if (d.data!= null) cb(d.data);});
+} else {
+bc.addEventListener("message", e => { if (e.data.path === path) cb(e.data.data);});
+}
+}
+
+/* ================= DISPLAY ================= */
+if (mode === "display") {
+document.body.className = "display";
+document.getElementById("app").innerHTML =
+`<div id="tickerWrap" class="bottom"><div id="tickerLabel"></div><div id="tickerView"><div id="tickerText"></div></div></div>`;
+const wrap = document.getElementById("tickerWrap");
+const labelEl = document.getElementById("tickerLabel");
+const textEl = document.getElementById("tickerText");
+const queue = [];
+let playing = false, lastId = "";
+function applySettings(s) {
+for (const k of Object.keys(DEFAULTS)) if (s[k]!== undefined) settings[k] = s[k];
+wrap.className = settings.pos === "top"? "top": "bottom";
+wrap.style.height = Math.round(settings.size * 1.9) + "px";
+labelEl.style.fontSize = Math.round(settings.size * 0.92) + "px";
+textEl.style.fontSize = settings.size + "px";
+}
+applySettings({});
+subscribe("it-settings", applySettings);
+subscribe("it-ticker", t => {
+if (!t ||!t.items ||!t.items.length || t.id === lastId) return;
+lastId = t.id;
+queue.push(t);
+if (!playing) playNext();
+});
+function playNext() {
+const t = queue.shift();
+if (!t) { playing = false; wrap.style.display = "none"; return;}
+playing = true;
+labelEl.textContent = t.label || "速報";
+labelEl.style.background = t.urgent? "#b91c1c": settings.bandColor;
+textEl.innerHTML = t.items.map(s =>
+String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">◆</span>');
+wrap.style.display = "flex";
+// measure after layout, then scroll leftwards at settings.speed px/s
+requestAnimationFrame(() => {
+const dist = textEl.scrollWidth;
+const dur = Math.max(4, dist / Math.max(60, settings.speed));
+textEl.style.transition = "none";
+textEl.style.transform = "translateX(0)";
+requestAnimationFrame(() => {
+textEl.style.transition = `transform ${dur}s linear`;
+textEl.style.transform = `translateX(-${dist}px)`;
+});
+setTimeout(playNext, dur * 1000 + 400);
+});
+}
+}
+
+/* ================= LISTEN ================= */
+if (mode === "listen") {
+document.body.className = "listen";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=1";
+document.getElementById("app").innerHTML = `
+<h1>📰 情報テロップ v1（聞き役）</h1>
+<p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
+地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
+<div class="card">
+<button id="startBtn">聞き取りを始める</button><span id="status"></span>
+<div id="now" style="margin-top:12px">（ここに聞き取った言葉が出ます）</div>
+</div>
+<div class="card">
+<b>手動で流す</b>
+<div class="btnRow">
+<button data-fire="news">📰 今日のニュース</button>
+<button data-fire="weather">🌤 今日の天気</button>
+<button data-fire="fortune">🔮 今日の占い</button>
+<button data-fire="quakeTest" class="sub">🚨 地震速報テスト</button>
+</div>
+</div>
+<div class="card">
+<b>OBSに貼るURL</b>（ブラウザソース 1920×1080、背景は透明です）
+<div class="url">${displayUrl}</div>
+<div class="btnRow"><button id="copyBtn" class="sub">URLをコピー</button></div>
+${useRTDB? "": '<p class="hint">⚠ ローカルモード：同じブラウザのタブ同士でしか届きません。</p>'}
+</div>
+<div class="card">
+<b>見た目</b>
+<label>帯の色</label>
+<input type="color" id="bandColor">
+<label>流れる速さ <span id="speedVal"></span></label>
+<input type="range" id="speed" min="120" max="520" step="10">
+<label>文字の大きさ <span id="sizeVal"></span></label>
+<input type="range" id="size" min="22" max="56" step="1">
+<label>位置</label>
+<select id="pos"><option value="bottom">下</option><option value="top">上</option></select>
+<label><input type="checkbox" id="quakeAuto"> 地震を自動で速報する（震度3以上）</label>
+</div>
+<div class="card"><b>記録</b><div id="log"></div></div>`;
+const $ = id => document.getElementById(id);
+const log = msg => {
+const d = document.createElement("div");
+d.textContent = new Date().toLocaleTimeString("ja-JP") + " " + msg;
+$("log").prepend(d);
+};
+function saveSettings() {
+localStorage.setItem("it-settings", JSON.stringify(settings));
+publish("it-settings", settings);
+$("speedVal").textContent = settings.speed + "px/秒";
+$("sizeVal").textContent = settings.size + "px";
+}
+$("bandColor").value = settings.bandColor;
+$("speed").value = settings.speed;
+$("size").value = settings.size;
+$("pos").value = settings.pos;
+$("quakeAuto").checked =!!settings.quakeAuto;
+$("bandColor").oninput = e => { settings.bandColor = e.target.value; saveSettings();};
+$("speed").oninput = e => { settings.speed = +e.target.value; saveSettings();};
+$("size").oninput = e => { settings.size = +e.target.value; saveSettings();};
+$("pos").onchange = e => { settings.pos = e.target.value; saveSettings();};
+$("quakeAuto").onchange = e => { settings.quakeAuto = e.target.checked; saveSettings(); log("地震自動速報 " + (settings.quakeAuto? "ON": "OFF"));};
+saveSettings();
+$("copyBtn").onclick = () => { navigator.clipboard.writeText(displayUrl); log("OBS用URLをコピーしました");};
+
+function fire(label, items, urgent) {
+if (!items.length) { log(label + "：流す内容がありませんでした"); return;}
+publish("it-ticker", { id: Date.now() + "-" + Math.random().toString(36).slice(2,8), label, items, urgent:!!urgent});
+log(label + " を流しました（" + items.length + "件）");
+}
+
+/* ---------- ニュース: NHK RSS（政治・エンタメ）+ Googleニュース（IT）を rss2json 経由 ---------- */
+const NEWS_FEEDS = [
+{ cat: "IT", url: "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ja&gl=JP&ceid=JP:ja"},
+{ cat: "政治", url: "https://www3.nhk.or.jp/rss/news/cat4.xml"},
+{ cat: "エンタメ", url: "https://www3.nhk.or.jp/rss/news/cat2.xml"},
+];
+async function fetchFeed(url) {
+const api = "https://api.rss2json.com/v1/api.json?rss_url=" + encodeURIComponent(url);
+const r = await fetch(api);
+if (!r.ok) throw new Error("rss2json " + r.status);
+const d = await r.json();
+if (d.status!== "ok" ||!d.items) throw new Error("rss2json status");
+return d.items.map(i => i.title.replace(/\s+-\s+[^-]+$/, "").trim()).filter(Boolean);
+}
+async function fireNews() {
+log("ニュース取得中…");
+const items = [];
+for (const f of NEWS_FEEDS) {
+try {
+const titles = await fetchFeed(f.url);
+titles.slice(0, 3).forEach(t => items.push("" + t));
+} catch (e) { log("ニュース取得失敗（" + f.cat + "）: " + e.message);}
+}
+fire("今日のニュース", items);
+}
+
+/* ---------- 天気: Open-Meteo（キー不要） ---------- */
+const CITIES = [
+["札幌", 43.06, 141.35], ["青森", 40.82, 140.74], ["仙台", 38.27, 140.87],
+["山形", 38.24, 140.36], ["東京", 35.68, 139.69], ["大阪", 34.69, 135.50], ["福岡", 33.59, 130.40],
+];
+const WMO = {0:"快晴",1:"晴れ",2:"晴れ時々曇り",3:"曇り",45:"霧",48:"霧",51:"小雨",53:"小雨",55:"小雨",
+56:"みぞれ",57:"みぞれ",61:"雨",63:"雨",65:"大雨",66:"みぞれ",67:"みぞれ",71:"雪",73:"雪",75:"大雪",
+77:"雪",80:"にわか雨",81:"にわか雨",82:"激しい雨",85:"にわか雪",86:"にわか雪",95:"雷雨",96:"雷雨",99:"雷雨"};
+async function fireWeather() {
+log("天気取得中…");
+const lat = CITIES.map(c => c[1]).join(","), lon = CITIES.map(c => c[2]).join(",");
+const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+`&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+`&timezone=Asia%2FTokyo&forecast_days=1`;
+try {
+const r = await fetch(url);
+if (!r.ok) throw new Error("open-meteo " + r.status);
+const d = await r.json();
+const arr = Array.isArray(d)? d: [d];
+const items = arr.map((v, i) => {
+const dy = v.daily;
+const pop = dy.precipitation_probability_max[0];
+return `${CITIES[i][0]} ${WMO[dy.weather_code[0]] || ""} ` +
+`${Math.round(dy.temperature_2m_max[0])}℃/${Math.round(dy.temperature_2m_min[0])}℃` +
+(pop!= null? ` 降水確率${pop}%`: "");
+});
+fire("今日の天気", items);
+} catch (e) { log("天気取得失敗: " + e.message);}
+}
+
+/* ---------- 占い: 日付シードで決定的に生成 ---------- */
+const SIGNS = ["牡羊座","牡牛座","双子座","蟹座","獅子座","乙女座","天秤座","蠍座","射手座","山羊座","水瓶座","魚座"];
+const FORTUNE_LINES = [
+"思い切った一言が場を和ませる日","小さな親切が大きく返ってくる","無理せずマイペースが吉",
+"懐かしい人から連絡があるかも","新しい趣味の入口が見つかる","財布の紐は少し固めに",
+"笑いすぎて腹筋が痛くなる予感","今日の勝負運は上々、攻めてよし","休息を取るほど運気が上がる",
+"忘れ物に注意、確認をもう一度","美味しいものが幸運を運んでくる","直感を信じて動くと当たる",
+"言葉選びを丁寧にすると好印象","部屋を少し片付けると気分も晴れる","チャンスは夕方以降に訪れる",
+"誰かの相談に乗ると評価アップ","水分補給を忘れずに","今日は聞き役に回ると吉",
+];
+const LUCKY = ["赤いもの","青いもの","丸いもの","甘いもの","温かい飲み物","新しい靴下","音楽","散歩","唐揚げ","紫のもの"];
+function seededRand(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296;};}
+function fireFortune() {
+const now = new Date();
+const base = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+const items = SIGNS.map((sign, i) => {
+const rnd = seededRand(base * 31 + i * 7919);
+const stars = "★".repeat(1 + Math.floor(rnd() * 5));
+const line = FORTUNE_LINES[Math.floor(rnd() * FORTUNE_LINES.length)];
+const lucky = LUCKY[Math.floor(rnd() * LUCKY.length)];
+return `${sign} ${stars} ${line}（ラッキー：${lucky}）`;
+});
+fire("今日の占い", items);
+}
+
+/* ---------- 地震: P2P地震情報 API ポーリング ---------- */
+const SCALE = {10:"震度1",20:"震度2",30:"震度3",40:"震度4",45:"震度5弱",50:"震度5強",55:"震度6弱",60:"震度6強",70:"震度7"};
+let lastQuakeId = localStorage.getItem("it-last-quake") || "";
+async function pollQuake(first) {
+try {
+const r = await fetch("https://api.p2pquake.net/v2/history?codes=551&limit=5");
+if (!r.ok) return;
+const list = await r.json();
+for (const q of list) {
+if (q.id === lastQuakeId) break;
+const eq = q.earthquake || {};
+if (!first && settings.quakeAuto && (eq.maxScale || 0) >= settings.quakeMinScale) {
+const hypo = eq.hypocenter || {};
+const tsunami = eq.domesticTsunami && eq.domesticTsunami!== "None"? "津波情報に注意": "津波の心配なし";
+fire("地震速報", [
+`${eq.time || ""} ${hypo.name || ""}で地震`,
+`最大${SCALE[eq.maxScale] || "震度不明"}`,
+hypo.magnitude? `マグニチュード${hypo.magnitude}`: "",
+tsunami,
+].filter(Boolean), true);
+}
+}
+if (list.length) { lastQuakeId = list[0].id; localStorage.setItem("it-last-quake", lastQuakeId);}
+} catch (e) { /* 次回ポーリングで再試行 */}
+}
+pollQuake(true);
+setInterval(() => pollQuake(false), 60000);
+
+/* ---------- 発動 ---------- */
+const ACTIONS = { news: fireNews, weather: fireWeather, fortune: fireFortune,
+quakeTest: () => fire("地震速報", ["これは地震速報のテスト表示です", "最大震度4", "津波の心配なし"], true)};
+document.querySelectorAll("[data-fire]").forEach(b => b.onclick = () => ACTIONS[b.dataset.fire]());
+
+const KEYWORDS = [
+["news", /今日のニュース|きょうのニュース/],
+["weather", /今日の天気|きょうの天気/],
+["fortune", /今日の占い|きょうの占い|十二星座|12星座/],
+];
+const lastFired = {};
+function checkKeywords(text) {
+for (const [key, re] of KEYWORDS) {
+if (re.test(text) && Date.now() - (lastFired[key] || 0) > 30000) {
+lastFired[key] = Date.now();
+log("キーワード検出: " + text);
+ACTIONS[key]();
+}
+}
+}
+
+/* ---------- 音声認識 ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false;
+$("startBtn").onclick = () => {
+if (listening) { listening = false; rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
+if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return;}
+rec = new SR();
+rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
+rec.onresult = e => {
+let text = "";
+for (const res of e.results) text += res[0].transcript;
+$("now").textContent = text;
+checkKeywords(text);
+};
+rec.onend = () => { if (listening) { try { rec.start();} catch (e) {}}};
+rec.onerror = e => { if (e.error!== "no-speech" && e.error!== "aborted") $("status").textContent = "認識エラー: " + e.error;};
+listening = true;
+rec.start();
+$("startBtn").textContent = "止める"; $("startBtn").className = "stop"; $("status").textContent = "聞き取り中";
+};
+}
+</script>
+</body>
+</html>
