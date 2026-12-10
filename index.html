@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v6";
+var APP_VERSION = "v7";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v6</title>
+<title>情報テロップ v7</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -200,17 +200,11 @@ document.getElementById("app").innerHTML = `<div id="tickerWrap" class="tickerWr
 font-weight:700;font-size:14px;line-height:1.55;padding:7px 11px;border-radius:9px;z-index:60;
 pointer-events:none;text-align:right;max-width:560px;white-space:pre-line"></div>`;
 const badgeEl = document.getElementById("connBadge");
-const fmtTime = d => d? d.toLocaleTimeString("ja-JP", {hour12:false}): "—";
-diagRender = () => {
-const pollLine = diag.pollOk === null? "ポーリング: 確認中…"
-: diag.pollOk? "ポーリング: 成功 " + fmtTime(diag.pollAt)
-: "ポーリング: 失敗 " + fmtTime(diag.pollAt) + (diag.pollErr? "（" + diag.pollErr + "）": "");
-const sseLine = "SSE最終受信: " + (diag.sseAt? fmtTime(diag.sseAt): "まだなし");
-const lastLine = "最後のテロップ: " + (diag.lastAt? diag.lastLabel + " " + fmtTime(diag.lastAt): "まだなし");
-badgeEl.textContent = "● 情報テロップ v6 受信監視中\n" + pollLine + "\n" + sseLine + "\n" + lastLine;
-badgeEl.style.color = diag.pollOk === false? "#fca5a5": "#d1d5db";
-};
-diagRender();
+// v7: 診断バッジは通常非表示。読み込み直後だけ「接続OK」を数秒表示して消す
+badgeEl.textContent = "● 情報テロップ接続OK";
+badgeEl.style.color = "#86efac";
+diagRender = () => {};
+setTimeout(() => { badgeEl.style.display = "none"; }, 6000);
 const ticker = createTicker(document.getElementById("tickerWrap"), true);
 subscribe("it-settings", s => ticker.applySettings(s));
 subscribe("it-ticker", t => {
@@ -227,9 +221,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=6";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=7";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v6（聞き役）</h1>
+<h1>📰 情報テロップ v7（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
