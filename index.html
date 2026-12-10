@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v3";
+var APP_VERSION = "v4";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v3</title>
+<title>情報テロップ v4</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -93,6 +93,21 @@ if (useRTDB) {
 const es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
 es.addEventListener("put", e => { const d = JSON.parse(e.data); if (d.data!= null) cb(d.data);});
 es.addEventListener("patch", e => { const d = JSON.parse(e.data); if (d.data!= null) cb(d.data);});
+// v4: OBSのブラウザソースでSSEが届かない/止まる場合の保険として2秒おきにポーリングでも拾う。
+// テロップの重複再生は enqueue 側の lastId で防がれる。
+let lastJson = "";
+const poll = () => {
+fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`, {cache:"no-store"})
+.then(r => r.ok? r.json(): null)
+.then(d => {
+if (d == null) return;
+const j = JSON.stringify(d);
+if (j === lastJson) return;
+lastJson = j;
+cb(d);
+}).catch(()=>{});
+};
+setInterval(poll, 2000);
 } else {
 bc.addEventListener("message", e => { if (e.data.path === path) cb(e.data.data);});
 }
@@ -123,7 +138,8 @@ labelEl.style.background = t.urgent? "#b91c1c": settings.bandColor;
 textEl.innerHTML = t.items.map(x =>
 String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">◆</span>');
 wrap.style.display = "flex";
-requestAnimationFrame(() => {
+// v4: OBS側でrAFが止まる環境でも進むよう setTimeout で測る
+setTimeout(() => {
 const viewW = viewEl.clientWidth;
 const textW = textEl.scrollWidth;
 // 帯が出た瞬間に先頭の文字が見える位置から流し始める（旧: padding-left:100% で出現が遅かった）
@@ -132,13 +148,14 @@ const dist = startX + textW;
 const dur = Math.max(4, dist / Math.max(60, settings.speed));
 textEl.style.transition = "none";
 textEl.style.transform = `translate(${startX}px,-50%)`;
-requestAnimationFrame(() => {
+void textEl.offsetWidth; // 強制リフローしてから遷移開始
+setTimeout(() => {
 textEl.style.transition = `transform ${dur}s linear`;
 textEl.style.transform = `translate(${-textW}px,-50%)`;
-});
+}, 60);
 clearTimeout(timer);
-timer = setTimeout(playNext, dur * 1000 + 400);
-});
+timer = setTimeout(playNext, dur * 1000 + 600);
+}, 60);
 }
 function enqueue(t) {
 if (!t ||!t.items ||!t.items.length || t.id === lastId) return;
@@ -155,7 +172,10 @@ return { enqueue, applySettings };
 /* ================= DISPLAY ================= */
 if (mode === "display") {
 document.body.className = "display";
-document.getElementById("app").innerHTML = `<div id="tickerWrap" class="tickerWrap bottom"></div>`;
+document.getElementById("app").innerHTML = `<div id="tickerWrap" class="tickerWrap bottom"></div>
+<div id="connOk" style="position:fixed;right:18px;bottom:110px;background:rgba(10,10,18,.85);color:#4ade80;
+font-weight:800;font-size:22px;padding:8px 16px;border-radius:10px;z-index:60">● 情報テロップ接続OK</div>`;
+setTimeout(() => { const el = document.getElementById("connOk"); if (el) el.remove(); }, 6000);
 const ticker = createTicker(document.getElementById("tickerWrap"), true);
 subscribe("it-settings", s => ticker.applySettings(s));
 subscribe("it-ticker", t => ticker.enqueue(t));
@@ -164,9 +184,9 @@ subscribe("it-ticker", t => ticker.enqueue(t));
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=3";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=4";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v3（聞き役）</h1>
+<h1>📰 情報テロップ v4（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
