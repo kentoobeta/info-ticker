@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v9";
+var APP_VERSION = "v10";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v9</title>
+<title>情報テロップ v10</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -72,6 +72,58 @@ const mode = params.get("mode") === "display"? "display": "listen";
 let room = params.get("room") || localStorage.getItem("it-room") || "";
 if (!room) { room = [...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,"0")).join("");}
 localStorage.setItem("it-room", room);
+
+/* ---------- バックグラウンド維持対策 ----------
+   Chromeは裏に回ったタブのタイマー・rAF・音声認識を間引いたり止めたりする。
+   聞き役開始時にほぼ無音の音を流し続けて「音声再生中」の扱いにし、
+   WakeLock（画面スリープ防止）も併用して間引きを避ける。停止時に解放する。 */
+const KeepAlive = (() => {
+  let ctx = null, osc = null, gain = null, wakeLock = null, wanted = false;
+  async function acquireWakeLock() {
+    try {
+      if (wanted && navigator.wakeLock && !document.hidden && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (e) {}
+  }
+  async function start() {
+    wanted = true;
+    try {
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          ctx = new AC();
+          osc = ctx.createOscillator();
+          gain = ctx.createGain();
+          osc.frequency.value = 30;
+          gain.gain.value = 0.0005; // ほぼ無音（-66dB）
+          osc.connect(gain); gain.connect(ctx.destination);
+          osc.start();
+        }
+      }
+      if (ctx && ctx.state === "suspended") await ctx.resume();
+    } catch (e) {}
+    acquireWakeLock();
+  }
+  function stop() {
+    wanted = false;
+    try { if (osc) osc.stop(); } catch (e) {}
+    try { if (ctx) ctx.close(); } catch (e) {}
+    osc = gain = ctx = null;
+    try { if (wakeLock) wakeLock.release(); } catch (e) {}
+    wakeLock = null;
+  }
+  const revive = () => {
+    if (!wanted) return;
+    if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+    acquireWakeLock();
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) revive(); });
+  window.addEventListener("focus", revive);
+  return { start, stop };
+})();
+
 
 const DEFAULTS = { bandColor:"#b91c1c", speed:260, pos:"bottom", size:34, quakeAuto:true, quakeMinScale:30};
 const stored = JSON.parse(localStorage.getItem("it-settings")||"{}");
@@ -250,6 +302,7 @@ badgeEl.textContent = "● 情報テロップ接続OK";
 badgeEl.style.color = "#86efac";
 diagRender = () => {};
 setTimeout(() => { badgeEl.style.display = "none"; }, 6000);
+KeepAlive.start(); // v10: 表示側もタイマー間引き防止
 const ticker = createTicker(document.getElementById("tickerWrap"), true);
 subscribe("it-settings", s => ticker.applySettings(s));
 subscribe("it-ticker", t => {
@@ -266,9 +319,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=9";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=10";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v9（聞き役）</h1>
+<h1>📰 情報テロップ v10（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -480,9 +533,18 @@ ACTIONS[key]();
 
 /* ---------- 音声認識 ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false;
+let rec = null, listening = false, recActive = false;
+function tryStartRec() {
+if (!rec || recActive) return;
+try { rec.start(); } catch (e) {}
+}
+// 裏タブで認識が止まっても復帰・監視で再開する
+document.addEventListener("visibilitychange", () => {
+if (listening) setTimeout(tryStartRec, 500);
+});
+setInterval(() => { if (listening && !recActive) tryStartRec(); }, 3000);
 $("startBtn").onclick = () => {
-if (listening) { listening = false; rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
+if (listening) { listening = false; KeepAlive.stop(); rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
 if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return;}
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
@@ -495,10 +557,18 @@ $("now").textContent = text;
 checkKeywords(text);
 }
 };
-rec.onend = () => { if (listening) { try { rec.start();} catch (e) {}}};
-rec.onerror = e => { if (e.error!== "no-speech" && e.error!== "aborted") $("status").textContent = "認識エラー: " + e.error;};
+rec.onstart = () => { recActive = true; };
+rec.onend = () => { recActive = false; if (listening) setTimeout(tryStartRec, 300); };
+rec.onerror = e => {
+if (e.error === "not-allowed") {
+listening = false; KeepAlive.stop();
+$("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = "";
+$("status").textContent = "マイクが許可されていません";
+} else if (e.error!== "no-speech" && e.error!== "aborted") $("status").textContent = "認識エラー: " + e.error;
+};
 listening = true;
-rec.start();
+KeepAlive.start();
+tryStartRec();
 $("startBtn").textContent = "止める"; $("startBtn").className = "stop"; $("status").textContent = "聞き取り中";
 };
 }
