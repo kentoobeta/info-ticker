@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v8";
+var APP_VERSION = "v9";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v8</title>
+<title>情報テロップ v9</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -94,18 +94,29 @@ let diagRender = null;
 function diagUpdate() { if (diagRender) diagRender(); }
 function subscribe(path, cb) {
 if (useRTDB) {
-const es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
-const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) cb(d.data); } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
-es.addEventListener("put", onSse);
-es.addEventListener("patch", onSse);
-es.onerror = () => { if (path === "it-ticker") { diag.pollErr = "SSE接続エラー（自動再接続中）"; diagUpdate(); } };
-// v4: OBSのブラウザソースでSSEが届かない/止まる場合の保険として2秒おきにポーリングでも拾う。
-// テロップの重複再生は enqueue 側の lastId で防がれる。
+// v9: OBS表示側で初回受信後、後続テロップが届かない問題対策。
+// OBSのブラウザソース（CEF）では、長時間開いたままのSSE接続が
+// 静かに死んだり、タイマーが間引かれたりして受信が止まることがある。
+// 対策として受信経路を複数用意し、どれか1つでも生きていれば届くようにする:
+//  (1) SSEを20秒ごとに閉じて張り直す（張り直し時に現在値が再送される）
+//  (2) 2秒おきのポーリング（cache:"no-store"、5秒でタイムアウト）
+//  (3) SSE再接続・接続確立のたびに即時poll
+//  (4) 1秒ずらした第2のポーリングタイマー（片方が間引かれてももう片方で拾う）
+// 重複再生は enqueue 側の lastId と、ここの lastJson で防がれる。
 let lastJson = "";
+let pollSeq = 0, pollDoneSeq = 0;
 const poll = () => {
-fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`, {cache:"no-store"})
+const seq = ++pollSeq;
+const ctl = (typeof AbortController !== "undefined")? new AbortController(): null;
+const killer = ctl? setTimeout(() => ctl.abort(), 5000): null;
+fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`,
+{cache:"no-store", signal: ctl? ctl.signal: undefined})
 .then(r => { if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText); return r.json(); })
 .then(d => {
+if (killer) clearTimeout(killer);
+// 古い応答が後から返ってきて新しい値を巻き戻さないよう、順序を守る
+if (seq < pollDoneSeq) return;
+pollDoneSeq = seq;
 if (path === "it-ticker") { diag.pollOk = true; diag.pollAt = new Date(); diag.pollErr = ""; diagUpdate(); }
 if (d == null) return;
 const j = JSON.stringify(d);
@@ -113,6 +124,9 @@ if (j === lastJson) return;
 lastJson = j;
 cb(d);
 }).catch(e => {
+if (killer) clearTimeout(killer);
+if (seq < pollDoneSeq) return;
+pollDoneSeq = seq;
 if (path === "it-ticker") {
 diag.pollOk = false; diag.pollAt = new Date();
 diag.pollErr = (e && e.name? e.name + ": ": "") + (e && e.message? e.message: String(e));
@@ -120,8 +134,26 @@ diagUpdate();
 }
 });
 };
+let es = null;
+const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) cb(d.data); } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
+const connectSse = () => {
+if (es) { try { es.close(); } catch (e) {} es = null; }
+es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
+es.addEventListener("put", onSse);
+es.addEventListener("patch", onSse);
+es.onopen = () => { poll(); };
+es.onerror = () => { if (path === "it-ticker") { diag.pollErr = "SSE接続エラー（自動再接続中）"; diagUpdate(); } };
+};
+connectSse();
+// SSE定期再接続：死んだ接続を20秒以内に張り直し、そのたび即時pollもする
+setInterval(() => { connectSse(); poll(); }, 20000);
 poll();
 setInterval(poll, 2000);
+// タイマー間引き対策：第2タイマーを1秒ずらして併走させる
+setTimeout(() => { poll(); setInterval(poll, 2000); }, 1000);
+// 画面復帰・フォーカス時にも即時poll
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+window.addEventListener("focus", poll);
 } else {
 bc.addEventListener("message", e => { if (e.data.path === path) cb(e.data.data);});
 }
@@ -234,9 +266,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=8";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=9";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v8（聞き役）</h1>
+<h1>📰 情報テロップ v9（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
