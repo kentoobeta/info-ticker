@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v1";
+var APP_VERSION = "v2";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,24 +23,26 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v1</title>
+<title>情報テロップ v2</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
-/* ---- display mode ---- */
+/* ---- ticker (display / listen preview 共通) ---- */
 body.display{background:transparent;overflow:hidden}
-#tickerWrap{position:fixed;left:0;right:0;display:none;align-items:stretch;
-box-shadow:0 2px 14px rgba(0,0,0,.45);pointer-events:none}
-#tickerWrap.bottom{bottom:36px}
-#tickerWrap.top{top:36px}
-#tickerLabel{flex:0 0 auto;display:flex;align-items:center;padding:0 22px;
+.tickerWrap{position:fixed;left:0;right:0;display:none;align-items:stretch;
+box-shadow:0 2px 14px rgba(0,0,0,.45);pointer-events:none;z-index:50}
+.tickerWrap.bottom{bottom:36px}
+.tickerWrap.top{top:36px}
+.tickerWrap.preview{bottom:0}
+.tickerLabel{flex:0 0 auto;display:flex;align-items:center;padding:0 22px;z-index:1;
 background:#b91c1c;color:#fff;font-weight:900;letter-spacing:.08em;white-space:nowrap;
 clip-path:polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%)}
-#tickerView{flex:1 1 auto;overflow:hidden;display:flex;align-items:center;background:rgba(10,10,18,.88)}
-#tickerText{white-space:nowrap;color:#fff;font-weight:800;padding-left:100%;will-change:transform}
-#tickerText.sep{color:#fbbf24;margin:0.9em}
+.tickerView{flex:1 1 auto;position:relative;overflow:hidden;background:rgba(10,10,18,.88)}
+.tickerText{position:absolute;left:0;top:50%;transform:translateY(-50%);white-space:nowrap;
+color:#fff;font-weight:800;will-change:transform}
+.tickerText .sep{color:#fbbf24;margin:0 .9em}
 /* ---- listen mode ---- */
-body.listen{background:#16121f;color:#eee;padding:20px;max-width:760px;margin:0 auto}
+body.listen{background:#16121f;color:#eee;padding:20px 20px 120px;max-width:760px;margin:0 auto}
 h1{font-size:22px}
 button{background:#7c3aed;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:16px;font-weight:700;cursor:pointer}
 button.stop{background:#b91c1c}
@@ -94,61 +96,73 @@ bc.addEventListener("message", e => { if (e.data.path === path) cb(e.data.data);
 }
 }
 
-/* ================= DISPLAY ================= */
-if (mode === "display") {
-document.body.className = "display";
-document.getElementById("app").innerHTML =
-`<div id="tickerWrap" class="bottom"><div id="tickerLabel"></div><div id="tickerView"><div id="tickerText"></div></div></div>`;
-const wrap = document.getElementById("tickerWrap");
-const labelEl = document.getElementById("tickerLabel");
-const textEl = document.getElementById("tickerText");
+/* ================= TICKER (共通レンダラ) ================= */
+function createTicker(wrap, followPos) {
+wrap.innerHTML = `<div class="tickerLabel"></div><div class="tickerView"><div class="tickerText"></div></div>`;
+const labelEl = wrap.querySelector(".tickerLabel");
+const viewEl = wrap.querySelector(".tickerView");
+const textEl = wrap.querySelector(".tickerText");
 const queue = [];
-let playing = false, lastId = "";
+let playing = false, lastId = "", timer = null;
 function applySettings(s) {
-for (const k of Object.keys(DEFAULTS)) if (s[k]!== undefined) settings[k] = s[k];
-wrap.className = settings.pos === "top"? "top": "bottom";
+if (s) for (const k of Object.keys(DEFAULTS)) if (s[k]!== undefined) settings[k] = s[k];
+wrap.classList.toggle("top", followPos && settings.pos === "top");
+wrap.classList.toggle("bottom", !followPos || settings.pos !== "top");
 wrap.style.height = Math.round(settings.size * 1.9) + "px";
 labelEl.style.fontSize = Math.round(settings.size * 0.92) + "px";
 textEl.style.fontSize = settings.size + "px";
 }
-applySettings({});
-subscribe("it-settings", applySettings);
-subscribe("it-ticker", t => {
-if (!t ||!t.items ||!t.items.length || t.id === lastId) return;
-lastId = t.id;
-queue.push(t);
-if (!playing) playNext();
-});
 function playNext() {
 const t = queue.shift();
 if (!t) { playing = false; wrap.style.display = "none"; return;}
 playing = true;
 labelEl.textContent = t.label || "速報";
 labelEl.style.background = t.urgent? "#b91c1c": settings.bandColor;
-textEl.innerHTML = t.items.map(s =>
-String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">◆</span>');
+textEl.innerHTML = t.items.map(x =>
+String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">◆</span>');
 wrap.style.display = "flex";
-// measure after layout, then scroll leftwards at settings.speed px/s
 requestAnimationFrame(() => {
-const dist = textEl.scrollWidth;
+const viewW = viewEl.clientWidth;
+const textW = textEl.scrollWidth;
+// 帯が出た瞬間に先頭の文字が見える位置から流し始める（旧: padding-left:100% で出現が遅かった）
+const startX = Math.max(0, viewW - Math.min(160, viewW * 0.3));
+const dist = startX + textW;
 const dur = Math.max(4, dist / Math.max(60, settings.speed));
 textEl.style.transition = "none";
-textEl.style.transform = "translateX(0)";
+textEl.style.transform = `translate(${startX}px,-50%)`;
 requestAnimationFrame(() => {
 textEl.style.transition = `transform ${dur}s linear`;
-textEl.style.transform = `translateX(-${dist}px)`;
+textEl.style.transform = `translate(${-textW}px,-50%)`;
 });
-setTimeout(playNext, dur * 1000 + 400);
+clearTimeout(timer);
+timer = setTimeout(playNext, dur * 1000 + 400);
 });
 }
+function enqueue(t) {
+if (!t ||!t.items ||!t.items.length || t.id === lastId) return;
+lastId = t.id;
+queue.push(t);
+if (!playing) playNext();
+}
+applySettings(null);
+return { enqueue, applySettings };
+}
+
+/* ================= DISPLAY ================= */
+if (mode === "display") {
+document.body.className = "display";
+document.getElementById("app").innerHTML = `<div id="tickerWrap" class="tickerWrap bottom"></div>`;
+const ticker = createTicker(document.getElementById("tickerWrap"), true);
+subscribe("it-settings", s => ticker.applySettings(s));
+subscribe("it-ticker", t => ticker.enqueue(t));
 }
 
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=1";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=2";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v1（聞き役）</h1>
+<h1>📰 情報テロップ v2（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -182,16 +196,20 @@ ${useRTDB? "": '<p class="hint">⚠ ローカルモード：同じブラウザ�
 <select id="pos"><option value="bottom">下</option><option value="top">上</option></select>
 <label><input type="checkbox" id="quakeAuto"> 地震を自動で速報する（震度3以上）</label>
 </div>
-<div class="card"><b>記録</b><div id="log"></div></div>`;
+<div class="card"><b>プレビュー</b><p class="hint">発動すると、この画面の下部にもOBSと同じ帯が流れます。</p></div>
+<div class="card"><b>記録</b><div id="log"></div></div>
+<div id="previewTicker" class="tickerWrap preview bottom"></div>`;
 const $ = id => document.getElementById(id);
 const log = msg => {
 const d = document.createElement("div");
 d.textContent = new Date().toLocaleTimeString("ja-JP") + " " + msg;
 $("log").prepend(d);
 };
+const preview = createTicker($("previewTicker"), false);
 function saveSettings() {
 localStorage.setItem("it-settings", JSON.stringify(settings));
 publish("it-settings", settings);
+preview.applySettings(null);
 $("speedVal").textContent = settings.speed + "px/秒";
 $("sizeVal").textContent = settings.size + "px";
 }
@@ -210,7 +228,9 @@ $("copyBtn").onclick = () => { navigator.clipboard.writeText(displayUrl); log("O
 
 function fire(label, items, urgent) {
 if (!items.length) { log(label + "：流す内容がありませんでした"); return;}
-publish("it-ticker", { id: Date.now() + "-" + Math.random().toString(36).slice(2,8), label, items, urgent:!!urgent});
+const payload = { id: Date.now() + "-" + Math.random().toString(36).slice(2,8), label, items, urgent:!!urgent};
+publish("it-ticker", payload);
+preview.enqueue(payload);
 log(label + " を流しました（" + items.length + "件）");
 }
 
