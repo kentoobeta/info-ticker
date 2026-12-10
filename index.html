@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v10";
+var APP_VERSION = "v11";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v10</title>
+<title>情報テロップ v11</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -319,9 +319,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=10";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=11";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v10（聞き役）</h1>
+<h1>📰 情報テロップ v11（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -543,8 +543,37 @@ document.addEventListener("visibilitychange", () => {
 if (listening) setTimeout(tryStartRec, 500);
 });
 setInterval(() => { if (listening && !recActive) tryStartRec(); }, 3000);
+/* 聞き役まとめ（?hub=1）では自前の音声認識を起動せず、ライブ字幕側の認識結果を
+   postMessage / BroadcastChannel で受け取ってキーワード判定する（認識の競合回避）。
+   単体（hubなし）は従来どおり自前認識。 */
+const hubMode = new URLSearchParams(location.search).get("hub") === "1";
+let lastShared = "";
+function onSharedSpeech(text) {
+if (!listening || !text) return;
+// postMessageとBroadcastChannelの二重受信を除く
+const key = text + "|" + Math.floor(Date.now() / 2000);
+if (key === lastShared) return;
+lastShared = key;
+$("now").textContent = text;
+checkKeywords(text);
+}
+window.addEventListener("message", e => {
+if (e.origin !== location.origin) return;
+const d = e.data;
+if (d && d.type === "kentoo-speech") onSharedSpeech(d.text);
+});
+if (hubMode && "BroadcastChannel" in window) {
+const speechBC = new BroadcastChannel("kentoo-speech");
+speechBC.onmessage = e => { const d = e.data; if (d && d.type === "kentoo-speech") onSharedSpeech(d.text); };
+}
 $("startBtn").onclick = () => {
 if (listening) { listening = false; KeepAlive.stop(); rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
+if (hubMode) {
+listening = true; KeepAlive.start();
+$("startBtn").textContent = "止める"; $("startBtn").className = "stop";
+$("status").textContent = "字幕側の認識結果で判定中";
+return;
+}
 if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return;}
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
