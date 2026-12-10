@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v7";
+var APP_VERSION = "v8";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v7</title>
+<title>情報テロップ v8</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -134,7 +134,7 @@ const labelEl = wrap.querySelector(".tickerLabel");
 const viewEl = wrap.querySelector(".tickerView");
 const textEl = wrap.querySelector(".tickerText");
 const queue = [];
-let playing = false, lastId = "", timer = null;
+let playing = false, lastId = "", animTimer = null, playSeq = 0;
 function applySettings(s) {
 if (s) for (const k of Object.keys(DEFAULTS)) if (s[k]!== undefined) settings[k] = s[k];
 wrap.classList.toggle("top", followPos && settings.pos === "top");
@@ -143,7 +143,12 @@ wrap.style.height = Math.round(settings.size * 1.9) + "px";
 labelEl.style.fontSize = Math.round(settings.size * 0.92) + "px";
 textEl.style.fontSize = settings.size + "px";
 }
+function stopAnim() {
+if (animTimer) { clearInterval(animTimer); animTimer = null;}
+}
 function playNext() {
+stopAnim();
+const seq = ++playSeq;
 const t = queue.shift();
 if (!t) { playing = false; wrap.style.display = "none"; return;}
 playing = true;
@@ -152,23 +157,27 @@ labelEl.style.background = t.urgent? "#b91c1c": settings.bandColor;
 textEl.innerHTML = t.items.map(x =>
 String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">◆</span>');
 wrap.style.display = "flex";
-// v4: OBS側でrAFが止まる環境でも進むよう setTimeout で測る
+// v8: CSS transition ではなく JS で毎フレーム位置を進める。
+// OBSのブラウザソースでは transition が再開せず、2本目以降が
+// 再読み込みしないと出ない症状があったため。時刻基準で進めるので、
+// タイマーが間引かれても位置は正しく進み、終われば必ず次へ進む。
 setTimeout(() => {
+if (seq !== playSeq) return;
 const viewW = viewEl.clientWidth;
 const textW = textEl.scrollWidth;
-// 帯が出た瞬間に先頭の文字が見える位置から流し始める（旧: padding-left:100% で出現が遅かった）
+// 帯が出た瞬間に先頭の文字が見える位置から流し始める
 const startX = Math.max(0, viewW - Math.min(160, viewW * 0.3));
-const dist = startX + textW;
-const dur = Math.max(4, dist / Math.max(60, settings.speed));
+const speed = Math.max(60, settings.speed);
+const startAt = Date.now();
 textEl.style.transition = "none";
 textEl.style.transform = `translate(${startX}px,-50%)`;
-void textEl.offsetWidth; // 強制リフローしてから遷移開始
-setTimeout(() => {
-textEl.style.transition = `transform ${dur}s linear`;
-textEl.style.transform = `translate(${-textW}px,-50%)`;
-}, 60);
-clearTimeout(timer);
-timer = setTimeout(playNext, dur * 1000 + 600);
+stopAnim();
+animTimer = setInterval(() => {
+if (seq !== playSeq) { stopAnim(); return;}
+const x = startX - speed * (Date.now() - startAt) / 1000;
+if (x <= -textW) { stopAnim(); playNext(); return;}
+textEl.style.transform = `translate(${x}px,-50%)`;
+}, 33);
 }, 60);
 }
 let remotePrimed = false;
@@ -185,8 +194,12 @@ const ts = parseInt(String(t.id).split("-")[0], 10);
 if (ts && Date.now() - ts > 60000) { lastId = t.id; return; }
 }
 lastId = t.id;
+// v8: 新しいテロップが来たら、流れている途中でも即座に切り替える。
+// 旧実装はキュー待ちで、前のテロップが終わるまで次が出なかったため、
+// 「流したのに出ない（再読み込みすると出る）」ように見えた。
+queue.length = 0;
 queue.push(t);
-if (!playing) playNext();
+playNext();
 }
 applySettings(null);
 return { enqueue, applySettings };
@@ -221,9 +234,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=7";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=8";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v7（聞き役）</h1>
+<h1>📰 情報テロップ v8（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
