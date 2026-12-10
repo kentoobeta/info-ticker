@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v2";
+var APP_VERSION = "v3";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v2</title>
+<title>情報テロップ v3</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -83,8 +83,10 @@ const useRTDB =!!DATABASE_URL &&!DATABASE_URL.startsWith("__");
 const bc = useRTDB? null: new BroadcastChannel("info-ticker-" + room);
 function publish(path, data) {
 if (useRTDB) {
-fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`, { method:"PUT", body:JSON.stringify(data)}).catch(()=>{});
-} else bc.postMessage({ path, data});
+return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`, { method:"PUT", body:JSON.stringify(data)})
+.then(r => { if (!r.ok) throw new Error("中継サーバー " + r.status);});
+} bc.postMessage({ path, data});
+return Promise.resolve();
 }
 function subscribe(path, cb) {
 if (useRTDB) {
@@ -140,6 +142,8 @@ timer = setTimeout(playNext, dur * 1000 + 400);
 }
 function enqueue(t) {
 if (!t ||!t.items ||!t.items.length || t.id === lastId) return;
+const ts = parseInt(String(t.id).split("-")[0], 10);
+if (ts && Date.now() - ts > 15000) return; // OBS再読み込み時の古いテロップ再生防止
 lastId = t.id;
 queue.push(t);
 if (!playing) playNext();
@@ -160,9 +164,9 @@ subscribe("it-ticker", t => ticker.enqueue(t));
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=2";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=3";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v2（聞き役）</h1>
+<h1>📰 情報テロップ v3（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -208,7 +212,7 @@ $("log").prepend(d);
 const preview = createTicker($("previewTicker"), false);
 function saveSettings() {
 localStorage.setItem("it-settings", JSON.stringify(settings));
-publish("it-settings", settings);
+publish("it-settings", settings).catch(()=>{});
 preview.applySettings(null);
 $("speedVal").textContent = settings.speed + "px/秒";
 $("sizeVal").textContent = settings.size + "px";
@@ -229,7 +233,7 @@ $("copyBtn").onclick = () => { navigator.clipboard.writeText(displayUrl); log("O
 function fire(label, items, urgent) {
 if (!items.length) { log(label + "：流す内容がありませんでした"); return;}
 const payload = { id: Date.now() + "-" + Math.random().toString(36).slice(2,8), label, items, urgent:!!urgent};
-publish("it-ticker", payload);
+publish("it-ticker", payload).catch(e => log(label + "：OBSへの送信に失敗（" + e.message + "）"));
 preview.enqueue(payload);
 log(label + " を流しました（" + items.length + "件）");
 }
@@ -240,9 +244,15 @@ const NEWS_FEEDS = [
 { cat: "政治", url: "https://www3.nhk.or.jp/rss/news/cat4.xml"},
 { cat: "エンタメ", url: "https://www3.nhk.or.jp/rss/news/cat2.xml"},
 ];
+async function fetchTimeout(url, ms) {
+const ctl = new AbortController();
+const t = setTimeout(() => ctl.abort(), ms);
+try { return await fetch(url, { signal: ctl.signal});}
+finally { clearTimeout(t);}
+}
 async function fetchFeed(url) {
 const api = "https://api.rss2json.com/v1/api.json?rss_url=" + encodeURIComponent(url);
-const r = await fetch(api);
+const r = await fetchTimeout(api, 8000);
 if (!r.ok) throw new Error("rss2json " + r.status);
 const d = await r.json();
 if (d.status!== "ok" ||!d.items) throw new Error("rss2json status");
@@ -250,14 +260,16 @@ return d.items.map(i => i.title.replace(/\s+-\s+[^-]+$/, "").trim()).filter(Bool
 }
 async function fireNews() {
 log("ニュース取得中…");
-const items = [];
-for (const f of NEWS_FEEDS) {
+const results = await Promise.all(NEWS_FEEDS.map(async f => {
 try {
 const titles = await fetchFeed(f.url);
-titles.slice(0, 3).forEach(t => items.push("" + t));
-} catch (e) { log("ニュース取得失敗（" + f.cat + "）: " + e.message);}
+return titles.slice(0, 3).map(t => "【" + f.cat + "】" + t);
+} catch (e) {
+log("ニュース取得失敗（" + f.cat + "）: " + (e.name === "AbortError"? "タイムアウト": e.message));
+return [];
 }
-fire("今日のニュース", items);
+}));
+fire("今日のニュース", results.flat());
 }
 
 /* ---------- 天気: Open-Meteo（キー不要） ---------- */
@@ -275,7 +287,7 @@ const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${
 `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
 `&timezone=Asia%2FTokyo&forecast_days=1`;
 try {
-const r = await fetch(url);
+const r = await fetchTimeout(url, 8000);
 if (!r.ok) throw new Error("open-meteo " + r.status);
 const d = await r.json();
 const arr = Array.isArray(d)? d: [d];
@@ -287,7 +299,7 @@ return `${CITIES[i][0]} ${WMO[dy.weather_code[0]] || ""} ` +
 (pop!= null? ` 降水確率${pop}%`: "");
 });
 fire("今日の天気", items);
-} catch (e) { log("天気取得失敗: " + e.message);}
+} catch (e) { log("天気取得失敗: " + (e.name === "AbortError"? "タイムアウト": e.message));}
 }
 
 /* ---------- 占い: 日付シードで決定的に生成 ---------- */
@@ -373,10 +385,13 @@ if (!SR) { $("status").textContent = "このブラウザは音声認識に未対
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
 rec.onresult = e => {
-let text = "";
-for (const res of e.results) text += res[0].transcript;
+// 全結果を毎回なめると、30秒クールダウン後に古いキーワードで再発動してしまう。
+// 新しく届いた結果だけをチェックする
+for (let i = e.resultIndex; i < e.results.length; i++) {
+const text = e.results[i][0].transcript;
 $("now").textContent = text;
 checkKeywords(text);
+}
 };
 rec.onend = () => { if (listening) { try { rec.start();} catch (e) {}}};
 rec.onerror = e => { if (e.error!== "no-speech" && e.error!== "aborted") $("status").textContent = "認識エラー: " + e.error;};
