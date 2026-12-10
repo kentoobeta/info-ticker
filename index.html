@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v5";
+var APP_VERSION = "v6";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v5</title>
+<title>情報テロップ v6</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -88,24 +88,37 @@ return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`, { method:"PUT", body:
 } bc.postMessage({ path, data});
 return Promise.resolve();
 }
+/* v6: OBS表示側の受信状態診断（右下バッジ用） */
+const diag = { pollOk:null, pollAt:null, pollErr:"", sseAt:null, lastId:"", lastLabel:"", lastAt:null };
+let diagRender = null;
+function diagUpdate() { if (diagRender) diagRender(); }
 function subscribe(path, cb) {
 if (useRTDB) {
 const es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
-es.addEventListener("put", e => { const d = JSON.parse(e.data); if (d.data!= null) cb(d.data);});
-es.addEventListener("patch", e => { const d = JSON.parse(e.data); if (d.data!= null) cb(d.data);});
+const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) cb(d.data); } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
+es.addEventListener("put", onSse);
+es.addEventListener("patch", onSse);
+es.onerror = () => { if (path === "it-ticker") { diag.pollErr = "SSE接続エラー（自動再接続中）"; diagUpdate(); } };
 // v4: OBSのブラウザソースでSSEが届かない/止まる場合の保険として2秒おきにポーリングでも拾う。
 // テロップの重複再生は enqueue 側の lastId で防がれる。
 let lastJson = "";
 const poll = () => {
 fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`, {cache:"no-store"})
-.then(r => r.ok? r.json(): null)
+.then(r => { if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText); return r.json(); })
 .then(d => {
+if (path === "it-ticker") { diag.pollOk = true; diag.pollAt = new Date(); diag.pollErr = ""; diagUpdate(); }
 if (d == null) return;
 const j = JSON.stringify(d);
 if (j === lastJson) return;
 lastJson = j;
 cb(d);
-}).catch(()=>{});
+}).catch(e => {
+if (path === "it-ticker") {
+diag.pollOk = false; diag.pollAt = new Date();
+diag.pollErr = (e && e.name? e.name + ": ": "") + (e && e.message? e.message: String(e));
+diagUpdate();
+}
+});
 };
 poll();
 setInterval(poll, 2000);
@@ -183,20 +196,40 @@ return { enqueue, applySettings };
 if (mode === "display") {
 document.body.className = "display";
 document.getElementById("app").innerHTML = `<div id="tickerWrap" class="tickerWrap bottom"></div>
-<div id="connOk" style="position:fixed;right:18px;bottom:110px;background:rgba(10,10,18,.85);color:#4ade80;
-font-weight:800;font-size:22px;padding:8px 16px;border-radius:10px;z-index:60">● 情報テロップ接続OK</div>`;
-setTimeout(() => { const el = document.getElementById("connOk"); if (el) el.remove(); }, 6000);
+<div id="connBadge" style="position:fixed;right:12px;bottom:112px;background:rgba(10,10,18,.78);color:#d1d5db;
+font-weight:700;font-size:14px;line-height:1.55;padding:7px 11px;border-radius:9px;z-index:60;
+pointer-events:none;text-align:right;max-width:560px;white-space:pre-line"></div>`;
+const badgeEl = document.getElementById("connBadge");
+const fmtTime = d => d? d.toLocaleTimeString("ja-JP", {hour12:false}): "—";
+diagRender = () => {
+const pollLine = diag.pollOk === null? "ポーリング: 確認中…"
+: diag.pollOk? "ポーリング: 成功 " + fmtTime(diag.pollAt)
+: "ポーリング: 失敗 " + fmtTime(diag.pollAt) + (diag.pollErr? "（" + diag.pollErr + "）": "");
+const sseLine = "SSE最終受信: " + (diag.sseAt? fmtTime(diag.sseAt): "まだなし");
+const lastLine = "最後のテロップ: " + (diag.lastAt? diag.lastLabel + " " + fmtTime(diag.lastAt): "まだなし");
+badgeEl.textContent = "● 情報テロップ v6 受信監視中\n" + pollLine + "\n" + sseLine + "\n" + lastLine;
+badgeEl.style.color = diag.pollOk === false? "#fca5a5": "#d1d5db";
+};
+diagRender();
 const ticker = createTicker(document.getElementById("tickerWrap"), true);
 subscribe("it-settings", s => ticker.applySettings(s));
-subscribe("it-ticker", t => ticker.enqueue(t, true));
+subscribe("it-ticker", t => {
+if (t && t.id && t.id!== diag.lastId) {
+diag.lastId = t.id;
+diag.lastLabel = t.label || "（ラベルなし）";
+diag.lastAt = new Date();
+diagUpdate();
+}
+ticker.enqueue(t, true);
+});
 }
 
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=5";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=6";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v5（聞き役）</h1>
+<h1>📰 情報テロップ v6（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
