@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v4";
+var APP_VERSION = "v5";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v4</title>
+<title>情報テロップ v5</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -107,6 +107,7 @@ lastJson = j;
 cb(d);
 }).catch(()=>{});
 };
+poll();
 setInterval(poll, 2000);
 } else {
 bc.addEventListener("message", e => { if (e.data.path === path) cb(e.data.data);});
@@ -157,10 +158,19 @@ clearTimeout(timer);
 timer = setTimeout(playNext, dur * 1000 + 600);
 }, 60);
 }
-function enqueue(t) {
+let remotePrimed = false;
+function enqueue(t, fromRemote) {
 if (!t ||!t.items ||!t.items.length || t.id === lastId) return;
+// v5: 古いテロップ防止は「表示側の初回受信」だけに限定する。
+// 以前は受信のたびに15秒超を捨てていたため、OBS側で受信が遅れる/時計がずれると
+// 新しいテロップまで全部捨てられて何も出なかった。
+// 初回受信が古いものなら再生せず lastId に記録（SSEとポーリングの二重受信で
+// 2回目に「新しいもの」として再生されるのも防ぐ）。2回目以降は時刻で捨てない。
+if (fromRemote && !remotePrimed) {
+remotePrimed = true;
 const ts = parseInt(String(t.id).split("-")[0], 10);
-if (ts && Date.now() - ts > 15000) return; // OBS再読み込み時の古いテロップ再生防止
+if (ts && Date.now() - ts > 60000) { lastId = t.id; return; }
+}
 lastId = t.id;
 queue.push(t);
 if (!playing) playNext();
@@ -178,15 +188,15 @@ font-weight:800;font-size:22px;padding:8px 16px;border-radius:10px;z-index:60">�
 setTimeout(() => { const el = document.getElementById("connOk"); if (el) el.remove(); }, 6000);
 const ticker = createTicker(document.getElementById("tickerWrap"), true);
 subscribe("it-settings", s => ticker.applySettings(s));
-subscribe("it-ticker", t => ticker.enqueue(t));
+subscribe("it-ticker", t => ticker.enqueue(t, true));
 }
 
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=4";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=5";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v4（聞き役）</h1>
+<h1>📰 情報テロップ v5（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
