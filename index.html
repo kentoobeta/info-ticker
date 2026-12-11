@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v22";
+var APP_VERSION = "v23";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v22</title>
+<title>情報テロップ v23</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -397,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=22";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=23";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v22（聞き役）</h1>
+<h1>📰 情報テロップ v23（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -840,7 +840,7 @@ return true;
 /* hubモードでも字幕側の認識が来ていなければ自前認識で代用する保険
    （2026-12-12「情報テロップ音声認識せず」対策）。来始めたら自前は止まる。 */
 setInterval(() => {
-if (listening && recActive) {
+if (listening) { // 認識が一瞬止まっていても所有権を主張し、ベータの自前認識と競合させない
 try {
 const bc = new BroadcastChannel("kentoo-speech");
 bc.postMessage({ type: "kentoo-speech-heartbeat", at: Date.now(), source: "ticker" });
