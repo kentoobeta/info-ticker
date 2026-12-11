@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v15";
+var APP_VERSION = "v16";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v15</title>
+<title>情報テロップ v16</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -193,21 +193,16 @@ let diagRender = null;
 function diagUpdate() { if (diagRender) diagRender(); }
 function subscribe(path, cb) {
 if (useRTDB) {
-// v9〜v14: OBS表示側でテロップが届かない／遅れる問題対策として受信経路を複数用意。
-// v15: 天気は速いのに占いはプレビュー終了後、ニュース（最長文）は出ない、という
-// 症状から、受信もアニメーションも「タイマー駆動」に依存しているのが主因と判断。
-// OBSのブラウザソース（CEF）では非表示扱いのページ側タイマーだけでなく
-// Workerタイマーも間引かれることがあり、SSEが静かに死んでいると受信が
-// 最大1分程度遅れる。プレビュー（聞き役・表示中タブ）は正常に流れるため、
-// 「プレビューが終わる頃／終わってもOBSに出ない」ように見える。
-// v15では受信をネットワーク駆動にする:
-//  (1) fetchストリームでSSEを直接読む（チャンク到着＝即受信、タイマー不要）。
-//      切れたら即再接続し、同時に即pollする。
-//  (2) EventSource（従来経路）も併用。重複は lastJson / enqueue の lastId で防ぐ。
-//  (3) ストリームが生きていない間だけ、応答完了を起点に次のpollを即つなぐ
-//      連鎖ポーリング（タイマー不要。間隔は通信の往復時間で決まる）。
-//  (4) Workerクロックは監視用（ストリーム無音40秒で張り直し、定期poll）として残す。
-let lastJson = "";
+// v16 根本修正: 従来は経路ごとに fetchストリームSSE＋EventSource の長命接続を
+// 2本ずつ張っていた（表示側は it-settings + it-ticker で計4本）。
+// RTDBはHTTP/1.1でChromiumの同一ホスト同時接続は最大6本、OBSの全ブラウザソースは
+// 接続プールを共有する（字幕・PNGTuber・ベータも同じRTDBホスト）。
+// SSEが枠を占有するとポーリング等のfetchが無期限にキュー待ちになり、
+// 「手動ボタンでもOBSに流れない／プレビューだけ流れる」が起きていた。
+// v16では長命接続を一切張らず、ETag条件付き連鎖ポーリングのみにする。
+// 変化なしは304で本文なし。応答完了を起点に次を即つなぐためタイマー間引きにも
+// 依存しない（合間の待ちはWorkerクロックでも起こす）。
+let lastJson = "", etag = null;
 const deliver = d => {
 if (d == null) return;
 const j = JSON.stringify(d);
@@ -215,140 +210,49 @@ if (j === lastJson) return;
 lastJson = j;
 cb(d);
 };
-let pollSeq = 0, pollDoneSeq = 0;
-const poll = () => {
-const seq = ++pollSeq;
-const ctl = (typeof AbortController !== "undefined")? new AbortController(): null;
-const killer = ctl? setTimeout(() => ctl.abort(), 5000): null;
-return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`,
-{cache:"no-store", priority:"high", signal: ctl? ctl.signal: undefined})
-.then(r => { if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText); return r.json(); })
-.then(d => {
-if (killer) clearTimeout(killer);
-// 古い応答が後から返ってきて新しい値を巻き戻さないよう、順序を守る
-if (seq < pollDoneSeq) return;
-pollDoneSeq = seq;
+const poll = async () => {
+const ctl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+const killer = ctl ? setTimeout(() => ctl.abort(), 5000) : null;
+try {
+const headers = { "X-Firebase-ETag": "true" };
+if (etag) headers["If-None-Match"] = etag;
+const r = await fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`,
+{ cache: "no-store", priority: "high", headers,
+  signal: ctl ? ctl.signal : undefined });
+if (r.status === 304) {
 if (path === "it-ticker") { diag.pollOk = true; diag.pollAt = new Date(); diag.pollErr = ""; diagUpdate(); }
+return;
+}
+if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText);
+const et = r.headers.get("ETag");
+if (et) etag = et;
+const d = await r.json();
+if (path === "it-ticker") { diag.pollOk = true; diag.pollAt = new Date(); diag.pollErr = ""; diag.sseAt = new Date(); diagUpdate(); }
 deliver(d);
-}).catch(e => {
-if (killer) clearTimeout(killer);
-if (seq < pollDoneSeq) return;
-pollDoneSeq = seq;
+} catch (e) {
 if (path === "it-ticker") {
 diag.pollOk = false; diag.pollAt = new Date();
-diag.pollErr = (e && e.name? e.name + ": ": "") + (e && e.message? e.message: String(e));
+diag.pollErr = (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e));
 diagUpdate();
 }
+} finally {
+if (killer) clearTimeout(killer);
+}
+};
+const waitMs = path === "it-ticker" ? 150 : 1000;
+const briefWait = () => new Promise(res => {
+let done = false;
+const finish = () => { if (!done) { done = true; res(); } };
+setTimeout(finish, waitMs);
+const target = Date.now() + waitMs;
+const off = onClock(now => { if (now >= target) { off(); finish(); } });
 });
-};
-// --- (1) fetchストリームSSE ---
-let lastChunkAt = 0;          // 最後にストリームから何か届いた時刻（keep-alive含む）
-let streamCtl = null;         // 現在のストリームを切るための AbortController
-let wakePollLoop = null;      // 連鎖ポーリングの待機を起こす
-const streamAlive = () => lastChunkAt && Date.now() - lastChunkAt < 40000;
-const noteChunk = () => {
-lastChunkAt = Date.now();
-if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); }
-};
-async function streamLoop() {
-let fastFails = 0;
-for (;;) {
-const startedAt = Date.now();
-try {
-streamCtl = (typeof AbortController !== "undefined")? new AbortController(): null;
-const r = await fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`,
-{ headers: { "Accept": "text/event-stream" }, cache: "no-store", priority: "high",
-  signal: streamCtl? streamCtl.signal: undefined });
-if (!r.ok || !r.body || !r.body.getReader) throw new Error("stream HTTP " + r.status);
-noteChunk();
-const reader = r.body.getReader();
-const decoder = new TextDecoder();
-let buf = "";
-for (;;) {
-const { done, value } = await reader.read();
-if (done) break;
-noteChunk();
-buf += decoder.decode(value, { stream: true });
-let idx;
-while ((idx = buf.indexOf("\n\n")) >= 0) {
-const frame = buf.slice(0, idx);
-buf = buf.slice(idx + 2);
-let dataStr = "";
-for (const line of frame.split("\n")) {
-if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-}
-if (!dataStr || dataStr === "null") continue;
-try {
-const d = JSON.parse(dataStr);
-if (d && d.data != null) deliver(d.data);
-} catch (err) {
-if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); }
-}
-}
-}
-} catch (e) {
-// 切断・エラー時は下の再接続へ。abortによる張り直しもここに来る
-if (path === "it-ticker" && e && e.name !== "AbortError") {
-diag.pollErr = "ストリーム切断（再接続中）: " + (e.message || e);
-diagUpdate();
-}
-}
-lastChunkAt = 0;
-poll(); // 張り直しの合間に取りこぼさないよう即poll
-if (wakePollLoop) wakePollLoop(); // 連鎖ポーリングを起こして肩代わりさせる
-// 即死を繰り返す場合だけ少し待つ（通常の切断は即再接続＝タイマー依存しない）
-if (Date.now() - startedAt < 2000) {
-if (++fastFails >= 5) {
-fastFails = 0;
-await new Promise(res => setTimeout(res, 3000));
-}
-} else fastFails = 0;
-}
-}
-if (typeof ReadableStream !== "undefined" && window.fetch) streamLoop();
-// --- (3) 連鎖ポーリング（テロップのみ。ストリームが生きている間は休む） ---
-if (path === "it-ticker") {
 (async () => {
 for (;;) {
-if (streamAlive()) {
-// ストリーム受信で足りる間は休む。切れたら wakePollLoop で即起きる
-// （setTimeoutが間引かれても、起床はネットワーク側の切断イベントで起きる）
-await new Promise(res => {
-wakePollLoop = res;
-setTimeout(res, 5000);
-});
-wakePollLoop = null;
-} else {
-await poll(); // 応答が返ったら即次へ。間隔は往復時間（通常0.1〜0.3秒）
-}
+await poll();
+await briefWait();
 }
 })();
-}
-// --- (2) EventSource（従来経路・併用） ---
-let es = null;
-const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) deliver(d.data); } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
-const connectSse = () => {
-if (es) { try { es.close(); } catch (e) {} es = null; }
-es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
-es.addEventListener("put", onSse);
-es.addEventListener("patch", onSse);
-es.onopen = () => { poll(); };
-es.onerror = () => { if (path === "it-ticker") { diag.pollErr = "SSE接続エラー（自動再接続中）"; diagUpdate(); } };
-};
-connectSse();
-poll();
-// --- (4) Workerクロック監視 ---
-const pollIntervalMs = path === "it-ticker" ? 500 : 2000;
-let lastPollAt = Date.now(), lastSseAt = Date.now();
-onClock(now => {
-if (now - lastPollAt >= pollIntervalMs) { lastPollAt = now; poll(); }
-if (now - lastSseAt >= 30000) { lastSseAt = now; connectSse(); poll(); }
-// ストリームが無音のまま固まっていたら切って張り直させる（keep-aliveは30秒間隔想定）
-if (lastChunkAt && now - lastChunkAt >= 40000 && streamCtl) {
-try { streamCtl.abort(); } catch (e) {}
-}
-});
-// 画面復帰・フォーカス時にも即時poll
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 window.addEventListener("focus", poll);
 } else {
@@ -493,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=15";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=16";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v15（聞き役）</h1>
+<h1>📰 情報テロップ v16（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
