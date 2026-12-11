@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v14";
+var APP_VERSION = "v15";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v14</title>
+<title>情報テロップ v15</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -46,7 +46,7 @@ box-shadow:0 2px 14px rgba(0,0,0,.45);pointer-events:none;z-index:50}
 background:#b91c1c;color:#fff;font-weight:900;letter-spacing:.08em;white-space:nowrap;
 clip-path:polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%)}
 .tickerView{flex:1 1 auto;position:relative;overflow:hidden;background:rgba(10,10,18,.88)}
-.tickerText{position:absolute;left:0;top:50%;transform:translateY(-50%);white-space:nowrap;
+.tickerText{position:absolute;left:0;top:50%;transform:translateY(-50%);white-space:nowrap;width:max-content;
 color:#fff;font-weight:800;will-change:transform}
 .tickerText .sep{color:#fbbf24;margin:0 .9em}
 /* ---- listen mode ---- */
@@ -178,8 +178,11 @@ const useRTDB =!!DATABASE_URL &&!DATABASE_URL.startsWith("__");
 const bc = useRTDB? null: new BroadcastChannel("info-ticker-" + room);
 function publish(path, data) {
 if (useRTDB) {
+// v15: keepalive:true を外した。keepalive リクエストには合計64KBの上限があり、
+// 設定スライダー等の連続送信と重なると送信が弾かれる恐れがある。ページ離脱時の
+// 送信保証は不要なので通常送信にする。
 return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`,
-{ method:"PUT", body:JSON.stringify(data), keepalive:true, priority:"high" })
+{ method:"PUT", body:JSON.stringify(data), priority:"high" })
 .then(r => { if (!r.ok) throw new Error("中継サーバー " + r.status);});
 } bc.postMessage({ path, data});
 return Promise.resolve();
@@ -190,25 +193,34 @@ let diagRender = null;
 function diagUpdate() { if (diagRender) diagRender(); }
 function subscribe(path, cb) {
 if (useRTDB) {
-// v9: OBS表示側で初回受信後、後続テロップが届かない問題対策。
-// OBSのブラウザソース（CEF）では、長時間開いたままのSSE接続が
-// 静かに死んだり、タイマーが間引かれたりして受信が止まることがある。
-// 対策として受信経路を複数用意し、どれか1つでも生きていれば届くようにする:
-//  (1) SSEを定期的に閉じて張り直す（張り直し時に現在値が再送される）
-//  (2) ポーリング（cache:"no-store"、5秒でタイムアウト）
-//  (3) SSE再接続・接続確立のたびに即時poll
-// 重複再生は enqueue 側の lastId と、ここの lastJson で防がれる。
-// v14: ポーリング間隔をテロップ500ms／設定2秒に短縮し、駆動をページ側
-// setInterval から Workerクロック（onClock）に変更。ページ側タイマーは
-// 非表示扱いで間引かれ（最大1分に1回）、SSEが死んでいると受信が数十秒遅れた。
-// Worker駆動なら間引かれないため、SSEが死んでいても最大約0.5秒＋通信時間で届く。
+// v9〜v14: OBS表示側でテロップが届かない／遅れる問題対策として受信経路を複数用意。
+// v15: 天気は速いのに占いはプレビュー終了後、ニュース（最長文）は出ない、という
+// 症状から、受信もアニメーションも「タイマー駆動」に依存しているのが主因と判断。
+// OBSのブラウザソース（CEF）では非表示扱いのページ側タイマーだけでなく
+// Workerタイマーも間引かれることがあり、SSEが静かに死んでいると受信が
+// 最大1分程度遅れる。プレビュー（聞き役・表示中タブ）は正常に流れるため、
+// 「プレビューが終わる頃／終わってもOBSに出ない」ように見える。
+// v15では受信をネットワーク駆動にする:
+//  (1) fetchストリームでSSEを直接読む（チャンク到着＝即受信、タイマー不要）。
+//      切れたら即再接続し、同時に即pollする。
+//  (2) EventSource（従来経路）も併用。重複は lastJson / enqueue の lastId で防ぐ。
+//  (3) ストリームが生きていない間だけ、応答完了を起点に次のpollを即つなぐ
+//      連鎖ポーリング（タイマー不要。間隔は通信の往復時間で決まる）。
+//  (4) Workerクロックは監視用（ストリーム無音40秒で張り直し、定期poll）として残す。
 let lastJson = "";
+const deliver = d => {
+if (d == null) return;
+const j = JSON.stringify(d);
+if (j === lastJson) return;
+lastJson = j;
+cb(d);
+};
 let pollSeq = 0, pollDoneSeq = 0;
 const poll = () => {
 const seq = ++pollSeq;
 const ctl = (typeof AbortController !== "undefined")? new AbortController(): null;
 const killer = ctl? setTimeout(() => ctl.abort(), 5000): null;
-fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`,
+return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`,
 {cache:"no-store", priority:"high", signal: ctl? ctl.signal: undefined})
 .then(r => { if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText); return r.json(); })
 .then(d => {
@@ -217,11 +229,7 @@ if (killer) clearTimeout(killer);
 if (seq < pollDoneSeq) return;
 pollDoneSeq = seq;
 if (path === "it-ticker") { diag.pollOk = true; diag.pollAt = new Date(); diag.pollErr = ""; diagUpdate(); }
-if (d == null) return;
-const j = JSON.stringify(d);
-if (j === lastJson) return;
-lastJson = j;
-cb(d);
+deliver(d);
 }).catch(e => {
 if (killer) clearTimeout(killer);
 if (seq < pollDoneSeq) return;
@@ -233,8 +241,92 @@ diagUpdate();
 }
 });
 };
+// --- (1) fetchストリームSSE ---
+let lastChunkAt = 0;          // 最後にストリームから何か届いた時刻（keep-alive含む）
+let streamCtl = null;         // 現在のストリームを切るための AbortController
+let wakePollLoop = null;      // 連鎖ポーリングの待機を起こす
+const streamAlive = () => lastChunkAt && Date.now() - lastChunkAt < 40000;
+const noteChunk = () => {
+lastChunkAt = Date.now();
+if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); }
+};
+async function streamLoop() {
+let fastFails = 0;
+for (;;) {
+const startedAt = Date.now();
+try {
+streamCtl = (typeof AbortController !== "undefined")? new AbortController(): null;
+const r = await fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`,
+{ headers: { "Accept": "text/event-stream" }, cache: "no-store", priority: "high",
+  signal: streamCtl? streamCtl.signal: undefined });
+if (!r.ok || !r.body || !r.body.getReader) throw new Error("stream HTTP " + r.status);
+noteChunk();
+const reader = r.body.getReader();
+const decoder = new TextDecoder();
+let buf = "";
+for (;;) {
+const { done, value } = await reader.read();
+if (done) break;
+noteChunk();
+buf += decoder.decode(value, { stream: true });
+let idx;
+while ((idx = buf.indexOf("\n\n")) >= 0) {
+const frame = buf.slice(0, idx);
+buf = buf.slice(idx + 2);
+let dataStr = "";
+for (const line of frame.split("\n")) {
+if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+}
+if (!dataStr || dataStr === "null") continue;
+try {
+const d = JSON.parse(dataStr);
+if (d && d.data != null) deliver(d.data);
+} catch (err) {
+if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); }
+}
+}
+}
+} catch (e) {
+// 切断・エラー時は下の再接続へ。abortによる張り直しもここに来る
+if (path === "it-ticker" && e && e.name !== "AbortError") {
+diag.pollErr = "ストリーム切断（再接続中）: " + (e.message || e);
+diagUpdate();
+}
+}
+lastChunkAt = 0;
+poll(); // 張り直しの合間に取りこぼさないよう即poll
+if (wakePollLoop) wakePollLoop(); // 連鎖ポーリングを起こして肩代わりさせる
+// 即死を繰り返す場合だけ少し待つ（通常の切断は即再接続＝タイマー依存しない）
+if (Date.now() - startedAt < 2000) {
+if (++fastFails >= 5) {
+fastFails = 0;
+await new Promise(res => setTimeout(res, 3000));
+}
+} else fastFails = 0;
+}
+}
+if (typeof ReadableStream !== "undefined" && window.fetch) streamLoop();
+// --- (3) 連鎖ポーリング（テロップのみ。ストリームが生きている間は休む） ---
+if (path === "it-ticker") {
+(async () => {
+for (;;) {
+if (streamAlive()) {
+// ストリーム受信で足りる間は休む。切れたら wakePollLoop で即起きる
+// （setTimeoutが間引かれても、起床はネットワーク側の切断イベントで起きる）
+await new Promise(res => {
+wakePollLoop = res;
+setTimeout(res, 5000);
+});
+wakePollLoop = null;
+} else {
+await poll(); // 応答が返ったら即次へ。間隔は往復時間（通常0.1〜0.3秒）
+}
+}
+})();
+}
+// --- (2) EventSource（従来経路・併用） ---
 let es = null;
-const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) { lastJson = JSON.stringify(d.data); cb(d.data); } } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
+const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) deliver(d.data); } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
 const connectSse = () => {
 if (es) { try { es.close(); } catch (e) {} es = null; }
 es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
@@ -245,12 +337,16 @@ es.onerror = () => { if (path === "it-ticker") { diag.pollErr = "SSE接続エラ
 };
 connectSse();
 poll();
-// v14: Workerクロック駆動でポーリング＋SSE定期再接続（ページ側タイマーの間引き回避）
+// --- (4) Workerクロック監視 ---
 const pollIntervalMs = path === "it-ticker" ? 500 : 2000;
 let lastPollAt = Date.now(), lastSseAt = Date.now();
 onClock(now => {
 if (now - lastPollAt >= pollIntervalMs) { lastPollAt = now; poll(); }
 if (now - lastSseAt >= 30000) { lastSseAt = now; connectSse(); poll(); }
+// ストリームが無音のまま固まっていたら切って張り直させる（keep-aliveは30秒間隔想定）
+if (lastChunkAt && now - lastChunkAt >= 40000 && streamCtl) {
+try { streamCtl.abort(); } catch (e) {}
+}
 });
 // 画面復帰・フォーカス時にも即時poll
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
@@ -261,13 +357,13 @@ bc.addEventListener("message", e => { if (e.data.path === path) cb(e.data.data);
 }
 
 /* ================= TICKER (共通レンダラ) ================= */
-function createTicker(wrap, followPos) {
+function createTicker(wrap, followPos, onPlay) {
 wrap.innerHTML = `<div class="tickerLabel"></div><div class="tickerView"><div class="tickerText"></div></div>`;
 const labelEl = wrap.querySelector(".tickerLabel");
 const viewEl = wrap.querySelector(".tickerView");
 const textEl = wrap.querySelector(".tickerText");
 const queue = [];
-let playing = false, lastId = "", animOff = null, playSeq = 0;
+let playing = false, lastId = "", animOff = null, playSeq = 0, onTransEnd = null;
 function applySettings(s) {
 if (s) for (const k of Object.keys(DEFAULTS)) if (s[k]!== undefined) settings[k] = s[k];
 wrap.classList.toggle("top", followPos && settings.pos === "top");
@@ -278,6 +374,7 @@ textEl.style.fontSize = settings.size + "px";
 }
 function stopAnim() {
 if (animOff) { animOff(); animOff = null;}
+if (onTransEnd) { textEl.removeEventListener("transitionend", onTransEnd); onTransEnd = null;}
 }
 function playNext() {
 stopAnim();
@@ -290,28 +387,41 @@ labelEl.style.background = t.urgent? "#b91c1c": settings.bandColor;
 textEl.innerHTML = t.items.map(x =>
 String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">◆</span>');
 wrap.style.display = "flex";
-// v8: CSS transition ではなく JS で毎フレーム位置を進める。
-// OBSのブラウザソースでは transition が再開せず、2本目以降が
-// 再読み込みしないと出ない症状があったため。時刻基準で進める。
-// v14: 旧実装は開始前に setTimeout 60ms を挟み、アニメーションもページ側
-// setInterval 33ms 駆動だった。非表示扱いのOBSソースではこれらが間引かれ、
-// 帯は出ても文字が動かない／開始が遅れる原因になった。
-// 計測は同期リフローで即行い、駆動は Workerクロック（onClock）に変更。
+if (onPlay) { try { onPlay(t); } catch (e) {} }
+// v15: アニメーションは CSS transition（コンポジタ駆動）で流す。
+// v8〜v14はJSタイマーで毎フレーム位置を進めていたが、OBSのブラウザソースでは
+// ページ側・Worker側どちらのタイマーも間引かれることがあり、tick間隔が
+// テロップ1周分（ニュースは最長で約35秒）を超えると、帯が凍ったまま
+// 次のtickで一気に終了位置へ飛んで消える＝「出ていない」ように見えた。
+// transitionならタイマーに依存せず滑らかに流れる。
+// v8で transition が再開しなかった問題は、毎回 transition:none で開始位置を
+// 確定→同期リフロー→新しい transition を張る手順で回避する。
+// 終了判定は transitionend（イベント駆動）＋Workerクロックの見張り
+// （transitionが何らかの理由で進まなくても、所要時間+3秒で帯を閉じる）。
 void wrap.offsetWidth; // 同期リフローして寸法を確定させる
 const viewW = viewEl.clientWidth || window.innerWidth || 1920;
-const textW = textEl.scrollWidth || viewW;
+const textW = Math.max(textEl.scrollWidth || 0, textEl.offsetWidth || 0, 1);
 // 帯が出た瞬間に先頭の文字が見える位置から流し始める
 const startX = Math.max(0, viewW - Math.min(160, viewW * 0.3));
+const endX = -textW;
 const speed = Math.max(60, settings.speed);
+const durationMs = Math.max(1000, (startX - endX) / speed * 1000);
 const startAt = Date.now();
 textEl.style.transition = "none";
 textEl.style.transform = `translate(${startX}px,-50%)`;
+void textEl.offsetWidth; // 開始位置を確定させてから transition を張る（再開失敗防止）
+textEl.style.transition = `transform ${durationMs}ms linear`;
+textEl.style.transform = `translate(${endX}px,-50%)`;
+const finish = () => {
+if (seq !== playSeq) return;
 stopAnim();
+playNext();
+};
+onTransEnd = e => { if (e.propertyName === "transform") finish(); };
+textEl.addEventListener("transitionend", onTransEnd);
 animOff = onClock(now => {
 if (seq !== playSeq) { stopAnim(); return;}
-const x = startX - speed * (now - startAt) / 1000;
-if (x <= -textW) { stopAnim(); playNext(); return;}
-textEl.style.transform = `translate(${x}px,-50%)`;
+if (now - startAt >= durationMs + 3000) finish();
 });
 }
 let remotePrimed = false;
@@ -353,7 +463,11 @@ badgeEl.style.color = "#86efac";
 diagRender = () => {};
 setTimeout(() => { badgeEl.style.display = "none"; }, 6000);
 KeepAlive.start(); // v10: 表示側もタイマー間引き防止
-const ticker = createTicker(document.getElementById("tickerWrap"), true);
+// v15: 再生開始を聞き役側へ知らせる（記録欄に「OBS表示側が受信」と出る）。
+// 出ない問題の切り分け用：受信できていれば記録欄で確認できる。
+const ticker = createTicker(document.getElementById("tickerWrap"), true, t => {
+publish("it-ack", { id: t.id, label: t.label || "", at: Date.now() }).catch(()=>{});
+});
 subscribe("it-settings", s => ticker.applySettings(s));
 subscribe("it-ticker", t => {
 if (t && t.id && t.id!== diag.lastId) {
@@ -379,9 +493,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=14";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=15";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v14（聞き役）</h1>
+<h1>📰 情報テロップ v15（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -426,9 +540,16 @@ d.textContent = new Date().toLocaleTimeString("ja-JP") + " " + msg;
 $("log").prepend(d);
 };
 const preview = createTicker($("previewTicker"), false);
+let settingsPubTimer = null;
 function saveSettings() {
 localStorage.setItem("it-settings", JSON.stringify(settings));
+// v15: スライダー操作で送信が連発すると接続を圧迫し、テロップ送信を遅らせる。
+// 設定の送信は300msにまとめる（見た目の即時反映はプレビュー側で担保）。
+if (settingsPubTimer) clearTimeout(settingsPubTimer);
+settingsPubTimer = setTimeout(() => {
+settingsPubTimer = null;
 publish("it-settings", settings).catch(()=>{});
+}, 300);
 preview.applySettings(null);
 $("speedVal").textContent = settings.speed + "px/秒";
 $("sizeVal").textContent = settings.size + "px";
@@ -446,13 +567,22 @@ $("quakeAuto").onchange = e => { settings.quakeAuto = e.target.checked; saveSett
 saveSettings();
 $("copyBtn").onclick = () => { navigator.clipboard.writeText(displayUrl); log("OBS用URLをコピーしました");};
 
+let lastFiredId = "", lastAckId = "";
 function fire(label, items, urgent) {
 if (!items.length) { log(label + "：流す内容がありませんでした"); return;}
 const payload = { id: Date.now() + "-" + Math.random().toString(36).slice(2,8), label, items, urgent:!!urgent};
+lastFiredId = payload.id;
 publish("it-ticker", payload).catch(e => log(label + "：OBSへの送信に失敗（" + e.message + "）"));
 preview.enqueue(payload);
 log(label + " を流しました（" + items.length + "件）");
 }
+// v15: OBS表示側が再生を始めたら記録欄に知らせる（出ない問題の切り分け用）。
+// 「流しました」の後にこれが出なければ、表示側に届いていない／古い版のまま。
+subscribe("it-ack", ack => {
+if (!ack || !ack.id || ack.id === lastAckId) return;
+lastAckId = ack.id;
+if (ack.id === lastFiredId) log("OBS表示側が受信して再生中（" + (ack.label || "") + "）");
+});
 
 /* ---------- v12: ニュース・天気の先読みキャッシュ ----------
    従来は呼び出されてから取得していたため、rss2json / Open-Meteo が遅いと
