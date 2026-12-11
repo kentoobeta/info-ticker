@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v20";
+var APP_VERSION = "v21";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v20</title>
+<title>情報テロップ v21</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -397,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=20";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=21";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v20（聞き役）</h1>
+<h1>📰 情報テロップ v21（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -591,11 +591,11 @@ if (fresh && fresh.items.length) fire(label, fresh.items);
 else log(label + "：取得できず、流せる内容がありませんでした");
 }
 
-/* ---------- ニュース: NHK RSS（政治・エンタメ）+ Googleニュース（IT）を rss2json 経由 ---------- */
+/* ---------- ニュース: Googleニュース（IT・政治・エンタメ）を rss2json 経由。NHK RSSはrss2json側キャッシュが数ヶ月古いまま返るため使わない（2026-12-12確認） ---------- */
 const NEWS_FEEDS = [
 { cat: "IT", url: "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ja&gl=JP&ceid=JP:ja"},
-{ cat: "政治", url: "https://www3.nhk.or.jp/rss/news/cat4.xml"},
-{ cat: "エンタメ", url: "https://www3.nhk.or.jp/rss/news/cat2.xml"},
+{ cat: "政治", url: "https://news.google.com/rss/headlines/section/topic/NATION?hl=ja&gl=JP&ceid=JP:ja"},
+{ cat: "エンタメ", url: "https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=ja&gl=JP&ceid=JP:ja"},
 ];
 async function fetchTimeout(url, ms) {
 const ctl = new AbortController();
@@ -609,7 +609,9 @@ const r = await fetchTimeout(api, 8000);
 if (!r.ok) throw new Error("rss2json " + r.status);
 const d = await r.json();
 if (d.status!== "ok" ||!d.items) throw new Error("rss2json status");
-return d.items.map(i => i.title.replace(/\s+-\s+[^-]+$/, "").trim()).filter(Boolean);
+const cutoff = Date.now() - 3*24*3600*1000;
+return d.items.filter(i => { const t = Date.parse(i.pubDate); return !t || t >= cutoff; })
+.map(i => i.title.replace(/\s+-\s+[^-]+$/, "").trim()).filter(Boolean);
 }
 async function fetchNewsItems() {
 let okCount = 0;
