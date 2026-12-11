@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v12";
+var APP_VERSION = "v13";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v12</title>
+<title>情報テロップ v13</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -319,9 +319,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=12";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=13";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v12（聞き役）</h1>
+<h1>📰 情報テロップ v13（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -398,11 +398,11 @@ log(label + " を流しました（" + items.length + "件）");
    従来は呼び出されてから取得していたため、rss2json / Open-Meteo が遅いと
    テロップが出るまで数秒〜十数秒かかっていた。
    v12ではページ起動時に先読みしてキャッシュし、呼び出し時は即流す。
-   キャッシュは15分ごとに裏で更新。古いキャッシュしか無くてもまず即流し、
+   キャッシュは1時間ごとに裏で更新（v13で15分→1時間に変更）。古いキャッシュしか無くてもまず即流し、
    更新は裏で走らせる（次の呼び出しから新しい内容になる）。
    取得に失敗しても前回キャッシュがあればそれを流す。
    キャッシュは localStorage にも保存するので、再読み込み直後でも即流せる。 */
-const CACHE_TTL = 15 * 60 * 1000; // 15分
+const CACHE_TTL = 60 * 60 * 1000; // 1時間
 const tickerCache = { news: null, weather: null }; // { items:[...], at:取得時刻ms }
 const cacheInFlight = {}; // kind -> Promise（同時取得の重複防止）
 const cacheRetryTimer = {}; // kind -> 先読み失敗時の再試行タイマー
@@ -432,7 +432,7 @@ return name + "：先読み済み（" + (age <= 0 ? "たった今" : age + "分�
 (cacheInFlight[kind] ? "・更新中" : "");
 };
 el.textContent = part("news", "ニュース") + " ／ " + part("weather", "天気") +
-"。呼び出すと即流れます（15分ごとに裏で更新）。";
+"。呼び出すと即流れます（1時間ごとに裏で更新）。";
 }
 setInterval(renderCacheStatus, 30000); // 「○分前」表示を追随させる
 /* kind のキャッシュを裏で更新する。取得関数 fetchers[kind]() は
@@ -624,7 +624,7 @@ const ACTIONS = { news: fireNews, weather: fireWeather, fortune: fireFortune,
 quakeTest: () => fire("地震速報", ["これは地震速報のテスト表示です", "最大震度4", "津波の心配なし"], true)};
 document.querySelectorAll("[data-fire]").forEach(b => b.onclick = () => ACTIONS[b.dataset.fire]());
 
-/* v12: 起動時にニュース・天気を先読みし、15分ごとに裏で更新する。
+/* v12/v13: 起動時にニュース・天気を先読みし、1時間ごとに裏で更新する。
    裏タブではタイマーが間引かれることがあるため、画面復帰・フォーカス時にも
    古くなっていれば更新する（呼び出し自体はキャッシュで即応答する）。 */
 renderCacheStatus();
