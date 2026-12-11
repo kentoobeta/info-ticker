@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v16";
+var APP_VERSION = "v17";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v16</title>
+<title>情報テロップ v17</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -397,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=16";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=17";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v16（聞き役）</h1>
+<h1>📰 情報テロップ v17（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -760,9 +760,12 @@ setInterval(() => { if (listening && !recActive) tryStartRec(); }, 3000);
    postMessage / BroadcastChannel で受け取ってキーワード判定する（認識の競合回避）。
    単体（hubなし）は従来どおり自前認識。 */
 const hubMode = new URLSearchParams(location.search).get("hub") === "1";
-let lastShared = "";
+let lastShared = "", lastSharedAt = 0;
 function onSharedSpeech(text) {
 if (!listening || !text) return;
+lastSharedAt = Date.now();
+if (rec && recActive) rec.stop(); // 字幕側が生きている間は自前認識を止める
+if (hubMode) $("status").textContent = "字幕側の認識結果で判定中";
 // postMessageとBroadcastChannelの二重受信を除く
 const key = text + "|" + Math.floor(Date.now() / 2000);
 if (key === lastShared) return;
@@ -779,15 +782,9 @@ if (hubMode && "BroadcastChannel" in window) {
 const speechBC = new BroadcastChannel("kentoo-speech");
 speechBC.onmessage = e => { const d = e.data; if (d && d.type === "kentoo-speech") onSharedSpeech(d.text); };
 }
-$("startBtn").onclick = () => {
-if (listening) { listening = false; KeepAlive.stop(); rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
-if (hubMode) {
-listening = true; KeepAlive.start();
-$("startBtn").textContent = "止める"; $("startBtn").className = "stop";
-$("status").textContent = "字幕側の認識結果で判定中";
-return;
-}
-if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return;}
+function startOwnRec() {
+if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return false; }
+if (!rec) {
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
 rec.onresult = e => {
@@ -808,10 +805,27 @@ $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className 
 $("status").textContent = "マイクが許可されていません";
 } else if (e.error!== "no-speech" && e.error!== "aborted") $("status").textContent = "認識エラー: " + e.error;
 };
-listening = true;
-KeepAlive.start();
+}
 tryStartRec();
-$("startBtn").textContent = "止める"; $("startBtn").className = "stop"; $("status").textContent = "聞き取り中";
+return true;
+}
+/* hubモードでも字幕側の認識が来ていなければ自前認識で代用する保険
+   （2026-12-12「情報テロップ音声認識せず」対策）。来始めたら自前は止まる。 */
+setInterval(() => {
+if (!listening || !hubMode) return;
+if (Date.now() - lastSharedAt > 25000 && !recActive) {
+$("status").textContent = "字幕側の認識待ち（自前認識で代用中）";
+startOwnRec();
+}
+}, 5000);
+$("startBtn").onclick = () => {
+if (listening) { listening = false; KeepAlive.stop(); rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
+listening = true; KeepAlive.start();
+if (hubMode) {
+$("status").textContent = "字幕側の認識結果で判定中";
+} else if (!startOwnRec()) { listening = false; KeepAlive.stop(); return; }
+$("startBtn").textContent = "止める"; $("startBtn").className = "stop";
+if (!hubMode) $("status").textContent = "聞き取り中";
 };
 }
 </script>
