@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v21";
+var APP_VERSION = "v22";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v21</title>
+<title>情報テロップ v22</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -397,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=21";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=22";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v21（聞き役）</h1>
+<h1>📰 情報テロップ v22（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -765,7 +765,7 @@ const hubMode = new URLSearchParams(location.search).get("hub") === "1";
 let lastShared = "", lastSharedAt = 0;
 function onSharedSpeech(text) {
 if (!listening || !text) return;
-lastSharedAt = Date.now();
+lastSharedAt = Date.now(); ownRecWanted = false;
 if (rec && recActive) rec.stop(); // 字幕側が生きている間は自前認識を止める
 if (hubMode) $("status").textContent = "字幕側の認識結果で判定中";
 // postMessageとBroadcastChannelの二重受信を除く
@@ -780,7 +780,7 @@ if (e.origin !== location.origin) return;
 const d = e.data;
 if (d && d.type === "kentoo-speech" && d.source !== "ticker") onSharedSpeech(d.text);
 if (d && d.type === "kentoo-speech-heartbeat" && d.source !== "ticker" && listening) {
-lastSharedAt = Date.now();
+lastSharedAt = Date.now(); ownRecWanted = false;
 if (rec && recActive) rec.stop();
 }
 if (d && d.type === "kentoo-speech-stopped" && listening && hubMode) {
@@ -794,7 +794,7 @@ const speechBC = new BroadcastChannel("kentoo-speech");
 speechBC.onmessage = e => { const d = e.data;
 if (d && d.type === "kentoo-speech" && d.source !== "ticker") onSharedSpeech(d.text);
 if (d && d.type === "kentoo-speech-heartbeat" && d.source !== "ticker" && listening) {
-lastSharedAt = Date.now();
+lastSharedAt = Date.now(); ownRecWanted = false;
 if (rec && recActive) rec.stop();
 }
 if (d && d.type === "kentoo-speech-stopped" && listening && hubMode) {
@@ -803,9 +803,11 @@ $("status").textContent = "字幕側が止まったので自前認識で代用�
 startOwnRec();
 } };
 }
+let ownRecWanted = false;
 function startOwnRec() {
+ownRecWanted = true;
 if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return false; }
-if (!rec) {
+{ // 同じ認識オブジェクトの再startは効かなくなることがあるので毎回作り直す
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
 rec.onresult = e => {
@@ -823,7 +825,7 @@ bc.close();
 }
 };
 rec.onstart = () => { recActive = true; };
-rec.onend = () => { recActive = false; if (listening) setTimeout(tryStartRec, 300); };
+rec.onend = () => { recActive = false; if (listening && ownRecWanted) setTimeout(() => { if (listening && ownRecWanted && !recActive) startOwnRec(); }, 300); };
 rec.onerror = e => {
 if (e.error === "not-allowed") {
 listening = false; KeepAlive.stop();
