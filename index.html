@@ -776,8 +776,8 @@ checkKeywords(text);
 window.addEventListener("message", e => {
 if (e.origin !== location.origin) return;
 const d = e.data;
-if (d && d.type === "kentoo-speech") onSharedSpeech(d.text);
-if (d && d.type === "kentoo-speech-heartbeat" && listening) {
+if (d && d.type === "kentoo-speech" && d.source !== "ticker") onSharedSpeech(d.text);
+if (d && d.type === "kentoo-speech-heartbeat" && d.source !== "ticker" && listening) {
 lastSharedAt = Date.now();
 if (rec && recActive) rec.stop();
 }
@@ -790,8 +790,8 @@ startOwnRec();
 if (hubMode && "BroadcastChannel" in window) {
 const speechBC = new BroadcastChannel("kentoo-speech");
 speechBC.onmessage = e => { const d = e.data;
-if (d && d.type === "kentoo-speech") onSharedSpeech(d.text);
-if (d && d.type === "kentoo-speech-heartbeat" && listening) {
+if (d && d.type === "kentoo-speech" && d.source !== "ticker") onSharedSpeech(d.text);
+if (d && d.type === "kentoo-speech-heartbeat" && d.source !== "ticker" && listening) {
 lastSharedAt = Date.now();
 if (rec && recActive) rec.stop();
 }
@@ -807,12 +807,17 @@ if (!rec) {
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
 rec.onresult = e => {
-// 全結果を毎回なめると、30秒クールダウン後に古いキーワードで再発動してしまう。
-// 新しく届いた結果だけをチェックする
 for (let i = e.resultIndex; i < e.results.length; i++) {
 const text = e.results[i][0].transcript;
 $("now").textContent = text;
 checkKeywords(text);
+/* 文字関係の優先順位は情報テロップ＞ベータ＞字幕（2026-12-12）。
+   テロップが自前認識している間は結果をベータへ共有し、ベータは自前認識を起動しない。 */
+try {
+const bc = new BroadcastChannel("kentoo-speech");
+bc.postMessage({ type: "kentoo-speech", text, final: e.results[i].isFinal, at: Date.now(), source: "ticker" });
+bc.close();
+} catch (err) {}
 }
 };
 rec.onstart = () => { recActive = true; };
@@ -831,6 +836,13 @@ return true;
 /* hubモードでも字幕側の認識が来ていなければ自前認識で代用する保険
    （2026-12-12「情報テロップ音声認識せず」対策）。来始めたら自前は止まる。 */
 setInterval(() => {
+if (listening && recActive) {
+try {
+const bc = new BroadcastChannel("kentoo-speech");
+bc.postMessage({ type: "kentoo-speech-heartbeat", at: Date.now(), source: "ticker" });
+bc.close();
+} catch (err) {}
+}
 if (!listening || !hubMode) return;
 if (Date.now() - lastSharedAt > 15000 && !recActive) {
 $("status").textContent = "字幕側の認識待ち（自前認識で代用中）";
