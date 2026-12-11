@@ -6,7 +6,7 @@
 <script>
 /* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
 (function(){
-var APP_VERSION = "v11";
+var APP_VERSION = "v12";
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
@@ -23,7 +23,7 @@ location.replace(u.toString());
 }catch(e){}
 })();
 </script>
-<title>情報テロップ v11</title>
+<title>情報テロップ v12</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -319,9 +319,9 @@ ticker.enqueue(t, true);
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=11";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=12";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v11（聞き役）</h1>
+<h1>📰 情報テロップ v12（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -336,6 +336,7 @@ document.getElementById("app").innerHTML = `
 <button data-fire="fortune">🔮 今日の占い</button>
 <button data-fire="quakeTest" class="sub">🚨 地震速報テスト</button>
 </div>
+<p class="hint" id="cacheStatus">ニュース・天気を先読み中…（先読みが済むと呼び出しで即流れます）</p>
 </div>
 <div class="card">
 <b>OBSに貼るURL</b>（ブラウザソース 1920×1080、背景は透明です）
@@ -393,6 +394,109 @@ preview.enqueue(payload);
 log(label + " を流しました（" + items.length + "件）");
 }
 
+/* ---------- v12: ニュース・天気の先読みキャッシュ ----------
+   従来は呼び出されてから取得していたため、rss2json / Open-Meteo が遅いと
+   テロップが出るまで数秒〜十数秒かかっていた。
+   v12ではページ起動時に先読みしてキャッシュし、呼び出し時は即流す。
+   キャッシュは15分ごとに裏で更新。古いキャッシュしか無くてもまず即流し、
+   更新は裏で走らせる（次の呼び出しから新しい内容になる）。
+   取得に失敗しても前回キャッシュがあればそれを流す。
+   キャッシュは localStorage にも保存するので、再読み込み直後でも即流せる。 */
+const CACHE_TTL = 15 * 60 * 1000; // 15分
+const tickerCache = { news: null, weather: null }; // { items:[...], at:取得時刻ms }
+const cacheInFlight = {}; // kind -> Promise（同時取得の重複防止）
+const cacheRetryTimer = {}; // kind -> 先読み失敗時の再試行タイマー
+try {
+const savedCache = JSON.parse(localStorage.getItem("it-cache") || "{}");
+for (const k of ["news", "weather"]) {
+if (savedCache[k] && Array.isArray(savedCache[k].items) && savedCache[k].items.length && savedCache[k].at) {
+tickerCache[k] = savedCache[k];
+}
+}
+} catch (e) {}
+function saveCache() {
+try { localStorage.setItem("it-cache", JSON.stringify(tickerCache)); } catch (e) {}
+}
+function cacheAgeMin(kind) {
+return tickerCache[kind] ? Math.floor((Date.now() - tickerCache[kind].at) / 60000) : null;
+}
+function renderCacheStatus() {
+const el = $("cacheStatus");
+if (!el) return;
+const part = (kind, name) => {
+if (!tickerCache[kind]) {
+return cacheInFlight[kind] ? name + "：先読み中…" : name + "：未取得（呼び出し時に取得します）";
+}
+const age = cacheAgeMin(kind);
+return name + "：先読み済み（" + (age <= 0 ? "たった今" : age + "分前") + "）" +
+(cacheInFlight[kind] ? "・更新中" : "");
+};
+el.textContent = part("news", "ニュース") + " ／ " + part("weather", "天気") +
+"。呼び出すと即流れます（15分ごとに裏で更新）。";
+}
+setInterval(renderCacheStatus, 30000); // 「○分前」表示を追随させる
+/* kind のキャッシュを裏で更新する。取得関数 fetchers[kind]() は
+   { items, complete } を返す（complete=false は一部カテゴリー失敗など不完全な結果）。
+   不完全な結果で完全なキャッシュを上書きしない。失敗時は前回キャッシュを残す。 */
+const cacheFetchers = {}; // 下で news / weather の取得関数を登録する
+function refreshCache(kind, reason) {
+if (cacheInFlight[kind]) return cacheInFlight[kind];
+const p = (async () => {
+try {
+const res = await cacheFetchers[kind]();
+if (res && res.items && res.items.length) {
+const prev = tickerCache[kind];
+if (!res.complete && prev && prev.items.length > res.items.length) {
+log((kind === "news" ? "ニュース" : "天気") + "：先読みが一部失敗したため前回分を保持します");
+} else {
+tickerCache[kind] = { items: res.items, at: Date.now() };
+saveCache();
+if (cacheRetryTimer[kind]) { clearTimeout(cacheRetryTimer[kind]); delete cacheRetryTimer[kind]; }
+log((kind === "news" ? "ニュース" : "天気") + "を先読みしました（" + res.items.length + "件" +
+(reason ? "・" + reason : "") + "）");
+}
+}
+} catch (e) {
+log((kind === "news" ? "ニュース" : "天気") + "の先読みに失敗: " +
+(e.name === "AbortError" ? "タイムアウト" : e.message) +
+(tickerCache[kind] ? "（前回分で流します）" : ""));
+// 失敗したら裏で再試行する（キャッシュ無しは1分後、古いキャッシュ保持中は5分後）
+if (!cacheRetryTimer[kind]) {
+cacheRetryTimer[kind] = setTimeout(() => {
+delete cacheRetryTimer[kind];
+refreshCache(kind, "失敗後の再試行");
+}, tickerCache[kind] ? 5 * 60 * 1000 : 60 * 1000);
+}
+} finally {
+delete cacheInFlight[kind];
+renderCacheStatus();
+}
+return tickerCache[kind];
+})();
+cacheInFlight[kind] = p;
+renderCacheStatus();
+return p;
+}
+function refreshStaleCache(reason) {
+for (const kind of ["news", "weather"]) {
+if (!tickerCache[kind] || Date.now() - tickerCache[kind].at >= CACHE_TTL) refreshCache(kind, reason);
+}
+}
+/* 呼び出し時の共通処理：キャッシュがあれば即流す（古ければ裏で更新）。
+   無ければ取得を待ってから流す（先読み中ならその完了を待つ＝二重取得しない）。 */
+async function fireFromCache(kind, label) {
+const cached = tickerCache[kind];
+if (cached && cached.items.length) {
+fire(label, cached.items);
+if (Date.now() - cached.at >= CACHE_TTL) refreshCache(kind, "古くなったため裏で更新");
+return;
+}
+log(label + "取得中…（先読みがまだ済んでいません）");
+const fresh = await refreshCache(kind, "呼び出し時");
+if (fresh && fresh.items.length) fire(label, fresh.items);
+else log(label + "：取得できず、流せる内容がありませんでした");
+}
+
 /* ---------- ニュース: NHK RSS（政治・エンタメ）+ Googleニュース（IT）を rss2json 経由 ---------- */
 const NEWS_FEEDS = [
 { cat: "IT", url: "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ja&gl=JP&ceid=JP:ja"},
@@ -413,19 +517,24 @@ const d = await r.json();
 if (d.status!== "ok" ||!d.items) throw new Error("rss2json status");
 return d.items.map(i => i.title.replace(/\s+-\s+[^-]+$/, "").trim()).filter(Boolean);
 }
-async function fireNews() {
-log("ニュース取得中…");
+async function fetchNewsItems() {
+let okCount = 0;
 const results = await Promise.all(NEWS_FEEDS.map(async f => {
 try {
 const titles = await fetchFeed(f.url);
+okCount++;
 return titles.slice(0, 3).map(t => "【" + f.cat + "】" + t);
 } catch (e) {
 log("ニュース取得失敗（" + f.cat + "）: " + (e.name === "AbortError"? "タイムアウト": e.message));
 return [];
 }
 }));
-fire("今日のニュース", results.flat());
+const items = results.flat();
+if (!items.length) throw new Error("全カテゴリー取得失敗");
+return { items, complete: okCount === NEWS_FEEDS.length };
 }
+cacheFetchers.news = fetchNewsItems;
+function fireNews() { return fireFromCache("news", "今日のニュース"); }
 
 /* ---------- 天気: Open-Meteo（キー不要） ---------- */
 const CITIES = [
@@ -435,13 +544,11 @@ const CITIES = [
 const WMO = {0:"快晴",1:"晴れ",2:"晴れ時々曇り",3:"曇り",45:"霧",48:"霧",51:"小雨",53:"小雨",55:"小雨",
 56:"みぞれ",57:"みぞれ",61:"雨",63:"雨",65:"大雨",66:"みぞれ",67:"みぞれ",71:"雪",73:"雪",75:"大雪",
 77:"雪",80:"にわか雨",81:"にわか雨",82:"激しい雨",85:"にわか雪",86:"にわか雪",95:"雷雨",96:"雷雨",99:"雷雨"};
-async function fireWeather() {
-log("天気取得中…");
+async function fetchWeatherItems() {
 const lat = CITIES.map(c => c[1]).join(","), lon = CITIES.map(c => c[2]).join(",");
 const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
 `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
 `&timezone=Asia%2FTokyo&forecast_days=1`;
-try {
 const r = await fetchTimeout(url, 8000);
 if (!r.ok) throw new Error("open-meteo " + r.status);
 const d = await r.json();
@@ -453,9 +560,11 @@ return `${CITIES[i][0]} ${WMO[dy.weather_code[0]] || ""} ` +
 `${Math.round(dy.temperature_2m_max[0])}℃/${Math.round(dy.temperature_2m_min[0])}℃` +
 (pop!= null? ` 降水確率${pop}%`: "");
 });
-fire("今日の天気", items);
-} catch (e) { log("天気取得失敗: " + (e.name === "AbortError"? "タイムアウト": e.message));}
+if (!items.length) throw new Error("天気データが空");
+return { items, complete: true };
 }
+cacheFetchers.weather = fetchWeatherItems;
+function fireWeather() { return fireFromCache("weather", "今日の天気"); }
 
 /* ---------- 占い: 日付シードで決定的に生成 ---------- */
 const SIGNS = ["牡羊座","牡牛座","双子座","蟹座","獅子座","乙女座","天秤座","蠍座","射手座","山羊座","水瓶座","魚座"];
@@ -514,6 +623,16 @@ setInterval(() => pollQuake(false), 60000);
 const ACTIONS = { news: fireNews, weather: fireWeather, fortune: fireFortune,
 quakeTest: () => fire("地震速報", ["これは地震速報のテスト表示です", "最大震度4", "津波の心配なし"], true)};
 document.querySelectorAll("[data-fire]").forEach(b => b.onclick = () => ACTIONS[b.dataset.fire]());
+
+/* v12: 起動時にニュース・天気を先読みし、15分ごとに裏で更新する。
+   裏タブではタイマーが間引かれることがあるため、画面復帰・フォーカス時にも
+   古くなっていれば更新する（呼び出し自体はキャッシュで即応答する）。 */
+renderCacheStatus();
+refreshCache("news", "起動時先読み");
+refreshCache("weather", "起動時先読み");
+setInterval(() => refreshStaleCache("定期更新"), CACHE_TTL);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStaleCache("画面復帰時更新"); });
+window.addEventListener("focus", () => refreshStaleCache("画面復帰時更新"));
 
 const KEYWORDS = [
 ["news", /今日のニュース|きょうのニュース/],
