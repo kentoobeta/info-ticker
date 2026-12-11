@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v17";
+var APP_VERSION = "v18";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v17</title>
+<title>情報テロップ v18</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -45,8 +45,8 @@ box-shadow:0 2px 14px rgba(0,0,0,.45);pointer-events:none;z-index:50}
 .tickerLabel{flex:0 0 auto;display:flex;align-items:center;padding:0 22px;z-index:1;
 background:#b91c1c;color:#fff;font-weight:900;letter-spacing:.08em;white-space:nowrap;
 clip-path:polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%)}
-.tickerView{flex:1 1 auto;position:relative;overflow:hidden;background:rgba(10,10,18,.88)}
-.tickerText{position:absolute;left:0;top:50%;transform:translateY(-50%);white-space:nowrap;width:max-content;
+.tickerView{flex:1 1 auto;position:relative;overflow:hidden;background:rgba(10,10,18,.88);margin-left:-14px}
+.tickerText{position:absolute;left:14px;top:50%;transform:translateY(-50%);white-space:nowrap;width:max-content;
 color:#fff;font-weight:800;will-change:transform}
 .tickerText .sep{color:#fbbf24;margin:0 .9em}
 /* ---- listen mode ---- */
@@ -397,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=17";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=18";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v17（聞き役）</h1>
+<h1>📰 情報テロップ v18（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -777,10 +777,19 @@ window.addEventListener("message", e => {
 if (e.origin !== location.origin) return;
 const d = e.data;
 if (d && d.type === "kentoo-speech") onSharedSpeech(d.text);
+if (d && d.type === "kentoo-speech-heartbeat" && listening) {
+lastSharedAt = Date.now();
+if (rec && recActive) rec.stop();
+}
 });
 if (hubMode && "BroadcastChannel" in window) {
 const speechBC = new BroadcastChannel("kentoo-speech");
-speechBC.onmessage = e => { const d = e.data; if (d && d.type === "kentoo-speech") onSharedSpeech(d.text); };
+speechBC.onmessage = e => { const d = e.data;
+if (d && d.type === "kentoo-speech") onSharedSpeech(d.text);
+if (d && d.type === "kentoo-speech-heartbeat" && listening) {
+lastSharedAt = Date.now();
+if (rec && recActive) rec.stop();
+} };
 }
 function startOwnRec() {
 if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return false; }
@@ -813,14 +822,14 @@ return true;
    （2026-12-12「情報テロップ音声認識せず」対策）。来始めたら自前は止まる。 */
 setInterval(() => {
 if (!listening || !hubMode) return;
-if (Date.now() - lastSharedAt > 25000 && !recActive) {
+if (Date.now() - lastSharedAt > 15000 && !recActive) {
 $("status").textContent = "字幕側の認識待ち（自前認識で代用中）";
 startOwnRec();
 }
 }, 5000);
 $("startBtn").onclick = () => {
 if (listening) { listening = false; KeepAlive.stop(); rec && rec.stop(); $("startBtn").textContent = "聞き取りを始める"; $("startBtn").className = ""; $("status").textContent = ""; return;}
-listening = true; KeepAlive.start();
+listening = true; KeepAlive.start(); lastSharedAt = Date.now();
 if (hubMode) {
 $("status").textContent = "字幕側の認識結果で判定中";
 } else if (!startOwnRec()) { listening = false; KeepAlive.stop(); return; }
