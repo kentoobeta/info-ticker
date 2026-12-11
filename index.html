@@ -4,26 +4,34 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>
-/* 自動更新チェック: version.json が新しければキャッシュを避けて1回だけ再読み込み */
-(function(){
-var APP_VERSION = "v13";
+/* 自動更新チェック: version.json が新しければキャッシュを避けて再読み込み。
+   v14: OBS表示側は開きっぱなしで読み込み時のチェックだけでは新版を取り込めず、
+   古い版のまま動き続けることがあった（キュー待ち等の旧挙動が残る）。
+   そのため表示側では定期チェックも行う（メインスクリプト側）。
+   再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
+   （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
+var APP_VERSION = "v14";
+window.APP_VERSION = APP_VERSION;
+window.checkForUpdate = function(){
 try{
 fetch("version.json?t=" + Date.now(), {cache:"no-store"})
 .then(function(r){ return r.ok? r.json(): null;})
 .then(function(j){
 if(!j ||!j.version || j.version === APP_VERSION) return;
 var key = "autoupdate-tried-" + j.version;
-if(sessionStorage.getItem(key)) return;
-sessionStorage.setItem(key, "1");
+var triedAt = parseInt(sessionStorage.getItem(key) || "0", 10);
+if(triedAt && Date.now() - triedAt < 10 * 60 * 1000) return;
+sessionStorage.setItem(key, String(Date.now()));
 var u = new URL(location.href);
-if(u.searchParams.get("v") === j.version) return;
 u.searchParams.set("v", j.version);
+u.searchParams.set("_t", String(Date.now())); // index.html自体のキャッシュも避ける
 location.replace(u.toString());
 }).catch(function(){});
 }catch(e){}
-})();
+};
+window.checkForUpdate();
 </script>
-<title>情報テロップ v13</title>
+<title>情報テロップ v14</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -125,6 +133,41 @@ const KeepAlive = (() => {
 })();
 
 
+/* ---------- v14: Worker駆動クロック（タイマー間引き対策） ----------
+   OBSブラウザソース（CEF）や裏タブでは、ページ側 setInterval / setTimeout が
+   間引かれる（非表示扱いが続くと intensive throttling で最大1分に1回まで）。
+   SSEが静かに死んだ状態でポーリング頼みになると、テロップ受信が数十秒遅れ、
+   「プレビューが終わる頃にOBSへ出る」症状になる。
+   Dedicated Worker のタイマーはページの表示状態に紐づかないため間引かれない。
+   Workerから33msごとに tick を受け取り、ポーリング・アニメーション・定期処理を
+   すべてこの tick 駆動にする。Workerが使えない環境では setInterval に落とす。 */
+const clockSubs = new Set();
+let clockStarted = false;
+function clockDispatch() {
+  const now = Date.now();
+  for (const cb of [...clockSubs]) { try { cb(now); } catch (e) {} }
+}
+function ensureClock() {
+  if (clockStarted) return;
+  clockStarted = true;
+  try {
+    const src = "setInterval(function(){ postMessage(1); }, 33);";
+    const worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    let lastTick = Date.now();
+    worker.onmessage = () => { lastTick = Date.now(); clockDispatch(); };
+    worker.onerror = () => { setInterval(clockDispatch, 33); };
+    // Workerが万一止まった場合の保険（ページ側タイマーが生きていれば拾う）
+    setInterval(() => { if (Date.now() - lastTick > 2000) clockDispatch(); }, 1000);
+  } catch (e) {
+    setInterval(clockDispatch, 33);
+  }
+}
+function onClock(cb) {
+  clockSubs.add(cb);
+  ensureClock();
+  return () => clockSubs.delete(cb);
+}
+
 const DEFAULTS = { bandColor:"#b91c1c", speed:260, pos:"bottom", size:34, quakeAuto:true, quakeMinScale:30};
 const stored = JSON.parse(localStorage.getItem("it-settings")||"{}");
 let settings = {...DEFAULTS};
@@ -135,7 +178,8 @@ const useRTDB =!!DATABASE_URL &&!DATABASE_URL.startsWith("__");
 const bc = useRTDB? null: new BroadcastChannel("info-ticker-" + room);
 function publish(path, data) {
 if (useRTDB) {
-return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`, { method:"PUT", body:JSON.stringify(data)})
+return fetch(`${DATABASE_URL}/rooms/${room}/${path}.json`,
+{ method:"PUT", body:JSON.stringify(data), keepalive:true, priority:"high" })
 .then(r => { if (!r.ok) throw new Error("中継サーバー " + r.status);});
 } bc.postMessage({ path, data});
 return Promise.resolve();
@@ -150,11 +194,14 @@ if (useRTDB) {
 // OBSのブラウザソース（CEF）では、長時間開いたままのSSE接続が
 // 静かに死んだり、タイマーが間引かれたりして受信が止まることがある。
 // 対策として受信経路を複数用意し、どれか1つでも生きていれば届くようにする:
-//  (1) SSEを20秒ごとに閉じて張り直す（張り直し時に現在値が再送される）
-//  (2) 2秒おきのポーリング（cache:"no-store"、5秒でタイムアウト）
+//  (1) SSEを定期的に閉じて張り直す（張り直し時に現在値が再送される）
+//  (2) ポーリング（cache:"no-store"、5秒でタイムアウト）
 //  (3) SSE再接続・接続確立のたびに即時poll
-//  (4) 1秒ずらした第2のポーリングタイマー（片方が間引かれてももう片方で拾う）
 // 重複再生は enqueue 側の lastId と、ここの lastJson で防がれる。
+// v14: ポーリング間隔をテロップ500ms／設定2秒に短縮し、駆動をページ側
+// setInterval から Workerクロック（onClock）に変更。ページ側タイマーは
+// 非表示扱いで間引かれ（最大1分に1回）、SSEが死んでいると受信が数十秒遅れた。
+// Worker駆動なら間引かれないため、SSEが死んでいても最大約0.5秒＋通信時間で届く。
 let lastJson = "";
 let pollSeq = 0, pollDoneSeq = 0;
 const poll = () => {
@@ -162,7 +209,7 @@ const seq = ++pollSeq;
 const ctl = (typeof AbortController !== "undefined")? new AbortController(): null;
 const killer = ctl? setTimeout(() => ctl.abort(), 5000): null;
 fetch(`${DATABASE_URL}/rooms/${room}/${path}.json?t=${Date.now()}`,
-{cache:"no-store", signal: ctl? ctl.signal: undefined})
+{cache:"no-store", priority:"high", signal: ctl? ctl.signal: undefined})
 .then(r => { if (!r.ok) throw new Error("HTTP " + r.status + " " + r.statusText); return r.json(); })
 .then(d => {
 if (killer) clearTimeout(killer);
@@ -187,7 +234,7 @@ diagUpdate();
 });
 };
 let es = null;
-const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) cb(d.data); } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
+const onSse = e => { try { const d = JSON.parse(e.data); if (path === "it-ticker") { diag.sseAt = new Date(); diagUpdate(); } if (d.data!= null) { lastJson = JSON.stringify(d.data); cb(d.data); } } catch (err) { if (path === "it-ticker") { diag.pollErr = "SSE解析失敗: " + err.message; diagUpdate(); } } };
 const connectSse = () => {
 if (es) { try { es.close(); } catch (e) {} es = null; }
 es = new EventSource(`${DATABASE_URL}/rooms/${room}/${path}.json`);
@@ -197,12 +244,14 @@ es.onopen = () => { poll(); };
 es.onerror = () => { if (path === "it-ticker") { diag.pollErr = "SSE接続エラー（自動再接続中）"; diagUpdate(); } };
 };
 connectSse();
-// SSE定期再接続：死んだ接続を20秒以内に張り直し、そのたび即時pollもする
-setInterval(() => { connectSse(); poll(); }, 20000);
 poll();
-setInterval(poll, 2000);
-// タイマー間引き対策：第2タイマーを1秒ずらして併走させる
-setTimeout(() => { poll(); setInterval(poll, 2000); }, 1000);
+// v14: Workerクロック駆動でポーリング＋SSE定期再接続（ページ側タイマーの間引き回避）
+const pollIntervalMs = path === "it-ticker" ? 500 : 2000;
+let lastPollAt = Date.now(), lastSseAt = Date.now();
+onClock(now => {
+if (now - lastPollAt >= pollIntervalMs) { lastPollAt = now; poll(); }
+if (now - lastSseAt >= 30000) { lastSseAt = now; connectSse(); poll(); }
+});
 // 画面復帰・フォーカス時にも即時poll
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 window.addEventListener("focus", poll);
@@ -218,7 +267,7 @@ const labelEl = wrap.querySelector(".tickerLabel");
 const viewEl = wrap.querySelector(".tickerView");
 const textEl = wrap.querySelector(".tickerText");
 const queue = [];
-let playing = false, lastId = "", animTimer = null, playSeq = 0;
+let playing = false, lastId = "", animOff = null, playSeq = 0;
 function applySettings(s) {
 if (s) for (const k of Object.keys(DEFAULTS)) if (s[k]!== undefined) settings[k] = s[k];
 wrap.classList.toggle("top", followPos && settings.pos === "top");
@@ -228,7 +277,7 @@ labelEl.style.fontSize = Math.round(settings.size * 0.92) + "px";
 textEl.style.fontSize = settings.size + "px";
 }
 function stopAnim() {
-if (animTimer) { clearInterval(animTimer); animTimer = null;}
+if (animOff) { animOff(); animOff = null;}
 }
 function playNext() {
 stopAnim();
@@ -243,12 +292,14 @@ String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;")).join('<span class="sep">�
 wrap.style.display = "flex";
 // v8: CSS transition ではなく JS で毎フレーム位置を進める。
 // OBSのブラウザソースでは transition が再開せず、2本目以降が
-// 再読み込みしないと出ない症状があったため。時刻基準で進めるので、
-// タイマーが間引かれても位置は正しく進み、終われば必ず次へ進む。
-setTimeout(() => {
-if (seq !== playSeq) return;
-const viewW = viewEl.clientWidth;
-const textW = textEl.scrollWidth;
+// 再読み込みしないと出ない症状があったため。時刻基準で進める。
+// v14: 旧実装は開始前に setTimeout 60ms を挟み、アニメーションもページ側
+// setInterval 33ms 駆動だった。非表示扱いのOBSソースではこれらが間引かれ、
+// 帯は出ても文字が動かない／開始が遅れる原因になった。
+// 計測は同期リフローで即行い、駆動は Workerクロック（onClock）に変更。
+void wrap.offsetWidth; // 同期リフローして寸法を確定させる
+const viewW = viewEl.clientWidth || window.innerWidth || 1920;
+const textW = textEl.scrollWidth || viewW;
 // 帯が出た瞬間に先頭の文字が見える位置から流し始める
 const startX = Math.max(0, viewW - Math.min(160, viewW * 0.3));
 const speed = Math.max(60, settings.speed);
@@ -256,13 +307,12 @@ const startAt = Date.now();
 textEl.style.transition = "none";
 textEl.style.transform = `translate(${startX}px,-50%)`;
 stopAnim();
-animTimer = setInterval(() => {
+animOff = onClock(now => {
 if (seq !== playSeq) { stopAnim(); return;}
-const x = startX - speed * (Date.now() - startAt) / 1000;
+const x = startX - speed * (now - startAt) / 1000;
 if (x <= -textW) { stopAnim(); playNext(); return;}
 textEl.style.transform = `translate(${x}px,-50%)`;
-}, 33);
-}, 60);
+});
 }
 let remotePrimed = false;
 function enqueue(t, fromRemote) {
@@ -314,14 +364,24 @@ diagUpdate();
 }
 ticker.enqueue(t, true);
 });
+// v14: OBSソースは開きっぱなしのため、読み込み時の自動更新チェックだけでは
+// 新版を取り込めず古い版のまま動き続ける。3分ごとに新版をチェックして
+// あれば自動で再読み込みする（Workerクロック駆動なので間引かれない）。
+let lastUpdateCheckAt = Date.now();
+onClock(now => {
+if (now - lastUpdateCheckAt >= 3 * 60 * 1000) {
+lastUpdateCheckAt = now;
+if (window.checkForUpdate) window.checkForUpdate();
+}
+});
 }
 
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=13";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=14";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v13（聞き役）</h1>
+<h1>📰 情報テロップ v14（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
