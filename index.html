@@ -10,7 +10,7 @@
    そのため表示側では定期チェックも行う（メインスクリプト側）。
    再読み込みループ防止は「試行時刻」で管理し、10分経てば再試行を許す
    （GitHub Pagesのキャッシュで古いindexが返った場合でも最終的に追いつく）。 */
-var APP_VERSION = "v24";
+var APP_VERSION = "v25";
 window.APP_VERSION = APP_VERSION;
 window.checkForUpdate = function(){
 try{
@@ -31,7 +31,7 @@ location.replace(u.toString());
 };
 window.checkForUpdate();
 </script>
-<title>情報テロップ v24</title>
+<title>情報テロップ v25</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif}
@@ -397,9 +397,9 @@ if (window.checkForUpdate) window.checkForUpdate();
 /* ================= LISTEN ================= */
 if (mode === "listen") {
 document.body.className = "listen";
-const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=24";
+const displayUrl = location.origin + location.pathname + "?mode=display&room=" + room + "&v=25";
 document.getElementById("app").innerHTML = `
-<h1>📰 情報テロップ v24（聞き役）</h1>
+<h1>📰 情報テロップ v25（聞き役）</h1>
 <p class="hint">「今日のニュース」「今日の天気」「今日の占い」と言うと、OBS画面に速報風テロップが流れます。
 地震（震度3以上）は自動で速報が流れます。Chromeで開いてください。</p>
 <div class="card">
@@ -804,13 +804,14 @@ startOwnRec();
 } };
 }
 let ownRecWanted = false;
+let lastOwnResultAt = 0;
 function startOwnRec() {
-ownRecWanted = true;
+ownRecWanted = true; lastOwnResultAt = Date.now();
 if (!SR) { $("status").textContent = "このブラウザは音声認識に未対応です（Chromeで開いてください）"; return false; }
 { // 同じ認識オブジェクトの再startは効かなくなることがあるので毎回作り直す
 rec = new SR();
 rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
-rec.onresult = e => {
+rec.onresult = e => { lastOwnResultAt = Date.now();
 for (let i = e.resultIndex; i < e.results.length; i++) {
 const text = e.results[i][0].transcript;
 $("now").textContent = text;
@@ -848,6 +849,12 @@ bc.close();
 } catch (err) {}
 }
 if (!listening || !hubMode) return;
+if (ownRecWanted && recActive && Date.now() - lastOwnResultAt > 25000) {
+  /* 生きてる表示のまま結果が来ない認識は死んでいるので作り直す */
+  lastOwnResultAt = Date.now();
+  try { rec && rec.stop(); } catch (e) {}
+  setTimeout(() => { if (listening && ownRecWanted) startOwnRec(); }, 400);
+}
 if (Date.now() - lastSharedAt > 8000 && !recActive) {
 $("status").textContent = "字幕側の認識待ち（自前認識で代用中）";
 startOwnRec();
